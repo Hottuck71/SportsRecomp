@@ -1,6 +1,6 @@
 # Make your own online server
 
-SportsRecomp (like ResortRecomp, PartyRecomp and SportsRecomp, and through the same relay: one relay serves all four games) plays online through a tiny **relay server** (`wsr_relay`). Every player's game connects *out* to the
+SportsRecomp (like ResortRecomp, PartyRecomp and Party9Recomp, and through the same relay: one relay serves all four games) plays online through a tiny **relay server** (`wsr_relay`). Every player's game connects *out* to the
 relay, and the relay passes the players' input between them. Only the relay's computer ever needs a port opened;
 nobody else touches their router.
 
