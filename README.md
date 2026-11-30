@@ -14,8 +14,9 @@ the same launcher and runtime made for Wii Sports Resort, Wii Party and Mario Pa
 > sponsored, or endorsed by Nintendo.
 
 **Status: early version (0.1.0).** The game builds, boots and plays: the title, menus, Mii select, Bowling, Golf,
-Baseball batting, Tennis serves and rallies, and Boxing, with sound, saving, and online play (0 desyncs in testing). See [docs/WII-SPORTS.md](docs/WII-SPORTS.md) for what
-has been tested and what hasn't; please report anything that goes wrong.
+Baseball batting and pitching, Tennis serves and rallies, and Boxing with its guards, with sound, saving, and online
+play (0 desyncs in testing). See [docs/WII-SPORTS.md](docs/WII-SPORTS.md) for what has been tested and what hasn't;
+please report anything that goes wrong.
 
 ## Playing
 
