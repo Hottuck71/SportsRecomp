@@ -1,0 +1,30 @@
+# probe: A+B again and again after the save is made
+1500 A
+1508 -
+2500 A+B
+2512 -
+4150 - ptr -0.29 0.52
+4200 A ptr -0.29 0.52
+4210 - ptr -0.29 0.52
+6600 A ptr 0 0
+6610 -
+7000 A+B
+7020 -
+7250 A+B ptr 0 0
+7270 - ptr 0 0
+7500 A+B
+7520 -
+7750 A+B ptr 0 0
+7770 - ptr 0 0
+8000 A+B
+8020 -
+8250 A+B ptr 0 0
+8270 - ptr 0 0
+8500 A+B
+8520 -
+8750 A+B ptr 0 0
+8770 - ptr 0 0
+9000 A+B
+9020 -
+9250 A+B ptr 0 0
+9270 - ptr 0 0

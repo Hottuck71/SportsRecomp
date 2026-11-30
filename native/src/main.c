@@ -1,4 +1,4 @@
-﻿/* Host program for the recompiled game. Contains no emulator code.
+/* Host program for the recompiled game. Contains no emulator code.
    Loads main.dol, sets up the state the Wii's loader leaves behind, runs the translated code
    from a dispatch loop, and answers the hardware the game still touches directly. Registers
    without special handling just remember what was written. See docs/10-native-runtime.md. */
@@ -20,7 +20,6 @@
 #include "joycon.h"
 #include "cache_check.h"
 #include <stdatomic.h>
-#include "rel.h"
 
 #define TB_DIVIDER 12u /* 729 MHz CPU, 60.75 MHz timebase */
 #define MMIO_SPAN 0x10000u
@@ -28,8 +27,8 @@
 #define LOCKED_CACHE_SIZE 0x4000u
 #define MAX_SEEN 4096
 #define RING 64
-#define IDLE_LOOP 0x801868A0u  /* SelectThread, waiting for a thread to become runnable */
-#define FRAME_MARK 0u /* Resort counted frames at its main loop's wait; Mario Party 9's isn't mapped yet */
+#define IDLE_LOOP 0x800F45FCu  /* SelectThread, waiting for a thread to become runnable */
+#define FRAME_MARK 0u /* Resort counted frames at its main loop's wait; Wii Sports' isn't mapped yet */
 
 CPUState cpu;
 static u32 spr[1024];
@@ -85,9 +84,9 @@ typedef struct {
 } Milestone;
 static Milestone milestones[] = {
     {DOLRECOMP_ENTRY_POINT, "__start", 0},
-    {0x801B8E90u, "IPCCltInit", 0},
-    {0x80188110u, "__OSInitSTM", 0},
-    {REL_SPACE_BASE, "first module (strap)", 0},
+    {0x800E4438u, "IPCCltInit", 0},
+    {0x800F6090u, "__OSInitSTM", 0},
+    {0x80183EE4u, "main", 0},
 };
 #define MILESTONE_COUNT (sizeof milestones / sizeof *milestones)
 
@@ -157,7 +156,7 @@ void store_be(u8* p, u64 v, u32 size) {
 #define AI_DMA_CONTROL 0x5036u
 #define AI_DMA_RUNNING 0x8000u
 #define AI_FRAME_TICKS (60750000u / 1000u * 3u)
-#define AX_DSP_READY 0x8026EB30u
+#define AX_DSP_READY 0x804BF208u /* r13-0x6178: the flag AX's AI callback checks */
 #define AX_MAIL_NEW_FRAME 0xBABE0080u
 #define AI_SCNT 0xCD006C08u
 #define AI_TICKS_PER_SAMPLE (60750000u / 48000u)
@@ -326,6 +325,8 @@ static int apply_gx_posted(void) {
     return 1;
 }
 
+static void kpad_log_field(void);
+
 /* Raises the display interrupts the game has enabled, once per field. */
 static void vi_tick(void) {
     if (cpu.timebase < vi_next_tb) return;
@@ -340,6 +341,7 @@ static void vi_tick(void) {
     }
     gx_thread_field(vi_fields); /* keeps the CPU at most about a field ahead of the graphics thread */
     fake_remote_field();
+    kpad_log_field();
     net_field((u32)vi_fields); /* online: every player's input for this field, before the game reads any */
     if (fifo_log) fifo_note(FIFO_MARK_FIELD, 0, vi_fields);
     for (u32 i = 0; i < 2; i++) {
@@ -617,7 +619,7 @@ static void fallback(CPUState* c, u32 raw, u32 cia) {
     stop_run("unhandled instruction");
 }
 
-/* Does what the game's exception stub at 0x8017D280 does. The OS copies that stub to low
+/* Does what the game's exception stub at 0x800ECEE8 does. The OS copies that stub to low
    memory at startup, where translated code can't run it. */
 static void enter_os_handler(u32 number) {
     u32 ctx_phys = (u32)load_be(cpu.ram + 0xC0, 4);
@@ -644,7 +646,7 @@ static void enter_os_handler(u32 number) {
     cpu.gpr[3] = number;
     cpu.gpr[4] = (u32)load_be(cpu.ram + 0xD4, 4);
     cpu.gpr[5] = recoverable;
-    cpu.pc = recoverable ? (u32)load_be(cpu.ram + 0x3000u + number * 4u, 4) : 0x8017D320u;
+    cpu.pc = recoverable ? (u32)load_be(cpu.ram + 0x3000u + number * 4u, 4) : 0x800ECF84u;
     cpu.srr0 = cpu.pc;
 }
 
@@ -716,8 +718,6 @@ static void os_report(void) {
     fprintf(report, "OSReport: %s%s", out, o && out[o - 1] == '\n' ? "" : "\n");
 }
 
-static u32 last_alloc[3]; /* size, unused, heap */
-
 /* Yaz0, the game's main archive compression. The format is public. The game's own decompressor is
    the same algorithm, so this only changes how fast it runs. */
 static int host_yaz0(const u8* src, u8* dst, u32 size) {
@@ -746,117 +746,149 @@ static int host_yaz0(const u8* src, u8* dst, u32 size) {
 
 static u8* guest_range(u32 addr, u32 size) { return plain_memory(addr & 0x3FFFFFFFu, size); }
 
-/* An EGG expanded heap keeps its MEM head at +0x38, with free and used lists inside it. */
-static void report_heap(u32 heap) {
-    static const struct { u32 offset; const char* name; } lists[2] = {{0x3C, "free"}, {0x44, "used"}};
-    const u8* head = plain_memory((heap + 0x38) & 0x3FFFFFFFu, 0x50);
-    for (u32 i = 0; head && i < 2; i++) {
-        u32 at = (u32)load_be(head + lists[i].offset, 4), count = 0, total = 0, biggest = 0;
-        while (at && count < 200000) {
-            const u8* block = plain_memory(at & 0x3FFFFFFFu, 16);
-            if (!block) break;
-            u32 size = (u32)load_be(block + 4, 4);
-            total += size;
-            if (size > biggest) biggest = size;
-            count++;
-            at = (u32)load_be(block + 12, 4);
-        }
-        fprintf(report, "  heap %s: %u blocks, %u bytes, largest %u\n", lists[i].name, count, total, biggest);
+static int fps60; /* --fps 60: every scene at 60 frames a second, not only those the game made so */
+
+/* --kpad-log from,to: what the game's controller objects hold each field (buttons and the accelerometer as KPAD
+   worked it out), for checking the stand-in remote's motions against what the game sees. The game's controller
+   update (0x800A6444) reads KPAD's samples into its object: the channel at +4, the newest KPADStatus at +0x14
+   (0x84 bytes each: hold at 0, acc x y z at 0x0C, acc_value 0x18, acc_speed 0x1C), how many at +0x854. */
+static u32 kpad_log_from, kpad_log_until, kpad_objects[4];
+/* --poison-acc from,to: a research aid. In those fields, channel 0's accelerometer readings are made 1e30 just after
+   the game's controller update has read it (at RPSysCoreController::ExStatus::calc), so with --nan-trace the
+   first code to do arithmetic with it reports where it is (an infinity made from ordinary numbers). */
+static u32 poison_from, poison_until;
+
+static float guest_float(const u8* p) {
+    u32 bits = (u32)load_be(p, 4);
+    float f;
+    memcpy(&f, &bits, 4);
+    return f;
+}
+
+/* --pc-window from,until: every translated function entered between those fields, with how often (a research aid
+   for finding a scene's own code). */
+static u32 pc_window_from, pc_window_until, *pc_window_start;
+
+static void pc_window_field(void) {
+    if (!pc_window_until || !pc_counts) return;
+    const u32 words = 0x00400000u / 4u; /* main.dol's code is below 0x80400000 */
+    if (vi_fields == pc_window_from) {
+        pc_window_start = malloc(words * sizeof(u32));
+        if (pc_window_start) memcpy(pc_window_start, pc_counts, words * sizeof(u32));
+    } else if (vi_fields == pc_window_until && pc_window_start) {
+        fprintf(report, "\n[pc window %u-%u] address entries\n", pc_window_from, pc_window_until);
+        for (u32 i = 0; i < words; i++)
+            if (pc_counts[i] != pc_window_start[i])
+                fprintf(report, "PCW %08X %u\n", 0x80000000u + i * 4u, pc_counts[i] - pc_window_start[i]);
+        free(pc_window_start);
+        pc_window_start = NULL;
     }
 }
 
-static int fps60; /* --fps 60: every scene at 60 frames a second, not only those the game made so */
+static void kpad_log_field(void) {
+    pc_window_field();
+    if (!kpad_log_until || vi_fields < kpad_log_from || vi_fields >= kpad_log_until) return;
+    for (u32 c = 0; c < 4; c++) {
+        const u8* o = kpad_objects[c] ? plain_memory(kpad_objects[c] & 0x3FFFFFFFu, 0x860) : NULL;
+        if (!o) continue;
+        const u8* s = o + 0x14;
+        fprintf(report, "KPAD %u field %llu: n %d hold %04X acc %+.2f %+.2f %+.2f value %.2f speed %.2f\n", c,
+                (unsigned long long)vi_fields, (s32)load_be(o + 0x854, 4), (u32)load_be(s, 4), guest_float(s + 0x0C),
+                guest_float(s + 0x10), guest_float(s + 0x14), guest_float(s + 0x18), guest_float(s + 0x1C));
+    }
+}
 
 /* Called from the entry label of each function in native/replacements.txt. */
 int native_replaced(CPUState* ctx, u32 pc) {
     switch (pc) {
-    case 0x80183790u: /* the SDK's Link(module, bss, fixed): modules go to their translated slots (rel.c) */
-        rel_link(ctx);
+    case 0x8019C4D4u: { /* RPSysCoreController::ExStatus::calc (only watched): --poison-acc */
+        if (poison_until && vi_fields >= poison_from && vi_fields < poison_until && kpad_objects[0] &&
+            ctx->gpr[3] - kpad_objects[0] < 0x4000u && ctx->gpr[4] - kpad_objects[0] < 0x100u) {
+            s32 n = (s32)ctx->gpr[5];
+            for (s32 i = 0; i < n && i < 16; i++) {
+                u8* st = plain_memory((ctx->gpr[4] + (u32)i * 0x84u + 0x0Cu) & 0x3FFFFFFFu, 20);
+                for (u32 k = 0; st && k < 5; k++) store_be(st + k * 4u, 0x7149F2CAu, 4); /* 1e30f: acc, its size, speed */
+            }
+        }
+        return 0;
+    }
+    case 0x800A6444u: { /* the game's controller update (only watched): remember each channel's object */
+        const u8* o = plain_memory(ctx->gpr[3] & 0x3FFFFFFFu, 8);
+        u32 chan = o ? (u32)load_be(o + 4, 4) : 99;
+        if (chan < 4) kpad_objects[chan] = ctx->gpr[3];
+        return 0;
+    }
+    case 0x800EDE5Cu: /* __OSInitAudioSystem: audio will be native, so no DSP to start */
+    case 0x800EE024u: /* __OSStopAudioSystem */
+    case 0x80105F78u: /* __AXOutInitDSP: same reason */
         break;
-    case 0x80183CD0u: /* OSUnlink */
-        rel_unlink(ctx);
-        break;
-    case 0x8017E330u: /* __OSInitAudioSystem: audio will be native, so no DSP to start */
-    case 0x8017E500u: /* __OSStopAudioSystem */
-    case 0x801A80C0u: /* __AXOutInitDSP: same reason */
-        break;
-    case 0x801D0CC0u: /* WUDInit: Wii Remotes will come through Windows, so no Bluetooth stack */
+    case 0x80100484u: /* WUDInit: Wii Remotes will come through Windows, so no Bluetooth stack */
         fake_remote_start();
         ctx->gpr[3] = 1;
         break;
-    case 0x801DD410u: /* Bluetooth buffer pool */
+    case 0x8010B068u: /* Bluetooth buffer pool */
         ctx->gpr[3] = fake_remote_buffer();
         break;
-    case 0x801E5BC8u: /* Bluetooth HID send: the report sits in the buffer in r4 */
+    case 0x80113EFCu: /* Bluetooth HID send: the report sits in the buffer in r4 */
         fake_remote_send(ctx->gpr[3], ctx->gpr[4]); /* r3: the remote's handle */
         break;
-    case 0x801C6740u: /* MotionPlus authenticity check: a real remote answers it for itself */
-        if (fake_remote_is_real()) return 0;
-        fake_remote_verify_motion_plus(ctx->gpr[3]);
-        break;
-    case 0x801E5D6Cu: /* Bluetooth stack tick, at the end of WPAD's 1 ms manager */
+    case 0x801140A0u: /* Bluetooth stack tick, at the end of WPAD's 1 ms manager */
         if (fake_remote_tick(ctx)) return 1;
         break;
-    case 0x8017E5F0u: /* DCInvalidateRange: PC memory needs no cache upkeep */
-    case 0x8017E620u: /* DCFlushRange */
-    case 0x8017E650u: /* DCStoreRange */
-    case 0x8017E680u: /* DCFlushRangeNoSync */
-    case 0x8017E6B0u: /* DCStoreRangeNoSync */
-    case 0x8017E710u: /* ICInvalidateRange */
+    case 0x800EE104u: /* DCInvalidateRange: PC memory needs no cache upkeep */
+    case 0x800EE130u: /* DCFlushRange */
+    case 0x800EE160u: /* DCStoreRange */
+    case 0x800EE190u: /* DCFlushRangeNoSync */
+    case 0x800EE1BCu: /* DCStoreRangeNoSync */
+    case 0x800EE214u: /* ICInvalidateRange */
         break;
-    case 0x8017E6E0u: { /* DCZeroRange */
+    case 0x800EE1E8u: { /* DCZeroRange */
         u32 start = ctx->gpr[3] & ~31u, size = ((ctx->gpr[3] & 31u) + ctx->gpr[4] + 31u) & ~31u;
         u8* out = guest_range(start, size);
         if (!out) return 0;
         memset(out, 0, size);
         break;
     }
-    case 0x800043C4u:   /* memcpy */
-    case 0x80210418u: { /* memmove */
+    case 0x80004000u:   /* memcpy */
+    case 0x800B4DF8u: { /* memmove */
         u8* to = guest_range(ctx->gpr[3], ctx->gpr[5]);
         u8* from = guest_range(ctx->gpr[4], ctx->gpr[5]);
         if (!to || !from || !ctx->gpr[5]) return 0;
         memmove(to, from, ctx->gpr[5]);
         break;
     }
-    case 0x80004714u: { /* memset */
+    case 0x80004104u: { /* memset */
         u8* to = guest_range(ctx->gpr[3], ctx->gpr[5]);
         if (!to || !ctx->gpr[5]) return 0;
         memset(to, (int)(ctx->gpr[4] & 255u), ctx->gpr[5]);
         break;
     }
-    /* Resort's EGG heap and Yaz0 hooks (a speed-up and a report) and its scene watch don't exist in Mario Party 9. */
-    case 0x801563B0u: /* NW4R SoundStartable::detail_StartSound(handle, sound ID, start info): only watched */
-        audio_sound_requested(ctx->gpr[5]);
+    case 0x800AC408u: /* the game's Yaz0 decompressor (source, destination): the same code as Resort's, so the
+                         same host version, which only runs faster. A null destination is left to the game. */
+        if (ctx->gpr[4]) {
+            const u8* src = guest_range(ctx->gpr[3], 16);
+            if (!src || memcmp(src, "Yaz", 3)) return 0;
+            u32 size = (u32)load_be(src + 4, 4);
+            u8* dst = guest_range(ctx->gpr[4], size);
+            src = guest_range(ctx->gpr[3], size / 8 + 32); /* only to check that memory is there */
+            if (!dst || !src || !host_yaz0(src, dst, size)) return 0;
+            ctx->gpr[3] = size;
+            break;
+        }
         return 0;
-    case 0x80141B30u: /* BasicSound::StartPrepared: the sound just requested got going */
-        audio_sound_started();
-        return 0;
-    case 0x801A7F80u: /* AI callback: the DSP that AX waits for is always ready here */
+    case 0x80105E60u: /* AI callback: the DSP that AX waits for is always ready here */
         store_be(plain_memory(AX_DSP_READY & 0x3FFFFFFFu, 4), 1, 4);
         return 0;
-    case 0x80073660u: /* the game's frame rate setter (fields a frame in r3). From it the game works out frames a
-                         second (r13-29776) and the time step animation and timers use (r13-29772), and its frame
-                         pacer (0x8008C698) waits that many fields. --fps 60 asks it for one field a frame, so play
-                         keeps its proper speed at 60 frames a second. The original then runs as usual. */
-        {
-            static u32 asked;
-            if (asked++ < 200)
-                fprintf(report, "Frame rate: at field %u the game asked for %u field(s) a frame%s\n", (u32)vi_fields,
-                        ctx->gpr[3], fps60 && ctx->gpr[3] > 1 ? "; running it at 60 fps" : "");
-        }
-        if (fps60 && ctx->gpr[3] > 1) ctx->gpr[3] = 1;
-        return 0;
-    case 0x801B17B0u: /* DSPCheckMailToDSP: mail is taken at once */
+    case 0x80138B00u: /* DSPCheckMailToDSP: mail is taken at once */
         ctx->gpr[3] = 0;
         break;
-    case 0x801B17F0u: /* DSPSendMailToDSP: the word after the new-frame mail is the command list */
+    case 0x80138B34u: /* DSPSendMailToDSP: the word after the new-frame mail is the command list */
         if (ctx->gpr[3] != AX_MAIL_NEW_FRAME) audio_frame();
         break;
-    case 0x801B1A10u: /* OSReport */
+    case 0x80183F18u: /* OSReport (empty in this release, like every report call the game makes) */
         os_report();
         break;
-    case 0x801817E0u: { /* OSFatal */
+    case 0x800EFD3Cu: { /* OSFatal */
         char message[512];
         read_guest_string(ctx->gpr[5], message, sizeof message);
         fprintf(report, "OSFatal called from %08X: %s\n", ctx->lr, message);
@@ -1000,22 +1032,11 @@ static void write_report(void) {
             cpu.msr, cpu.gpr[1], cpu.gpr[3]);
     fprintf(report, "video fields %llu\n", (unsigned long long)vi_fields);
     if (FRAME_MARK) fprintf(report, "game frames %u\n", pc_counts[(FRAME_MARK - 0x80000000u) / 4u]);
-    rel_write_report(report);
     disc_write_report();
     fprintf(report, "locked cache transfers %u failed %u\n", locked_cache_transfers, locked_cache_failures);
     gx_adapter_write_report();
     fake_remote_write_report();
     net_write_report();
-    { /* the game's frame rate when it stopped: fields a frame (r13-32096) and frames a second (r13-29776, a float) */
-        u8* interval = plain_memory((cpu.gpr[13] - 32096u) & 0x3FFFFFFFu, 4);
-        u8* rate = plain_memory((cpu.gpr[13] - 29776u) & 0x3FFFFFFFu, 4);
-        if (interval && rate) {
-            u32 bits = (u32)load_be(rate, 4);
-            float fps;
-            memcpy(&fps, &bits, 4);
-            fprintf(report, "frame rate: %u fields a frame, %.1f frames a second\n", (u32)load_be(interval, 4), fps);
-        }
-    }
     remote_driver_write_report(report);
     gamepad_write_report(report);
     audio_write_report();
@@ -1106,13 +1127,12 @@ static void cpu_loop(void) {
             ring[ring_pos++ % RING] = pc;
         }
         DolRecompFunction fn = dolrecomp_find_original(pc);
-        if (!fn && pc >= REL_SPACE_BASE && pc < REL_SPACE_END) fn = rel_find(pc); /* a linked module */
         if (!fn) {
             fprintf(report, "No translated code at %08X (lr %08X)\n", pc, cpu.lr);
             stop_reason = "jumped to an address with no translated code";
             break;
         }
-        if (!run_window && pc < 0x81800000u) pc_counts[(pc - 0x80000000u) / 4u]++;
+        if ((!run_window || pc_window_until) && pc < 0x81800000u) pc_counts[(pc - 0x80000000u) / 4u]++;
         cpu.pc = pc;
         cpu.downcount = 0;
         fn(&cpu);
@@ -1205,6 +1225,9 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--test-gamepad")) return gamepad_self_test() ? 1 : 0; /* a virtual pad, no window */
         else if (!strcmp(argv[i], "--nunchuk")) fake_remote_nunchuk(atoi(argv[i + 1]));
         else if (!strcmp(argv[i], "--fps")) fps60 = atoi(argv[i + 1]) >= 60;
+        else if (!strcmp(argv[i], "--kpad-log")) sscanf(argv[i + 1], "%u,%u", &kpad_log_from, &kpad_log_until);
+        else if (!strcmp(argv[i], "--poison-acc")) sscanf(argv[i + 1], "%u,%u", &poison_from, &poison_until);
+        else if (!strcmp(argv[i], "--pc-window")) sscanf(argv[i + 1], "%u,%u", &pc_window_from, &pc_window_until);
         else if (!strcmp(argv[i], "--cpu-speed")) cpu_speed = (u32)atoi(argv[i + 1]); /* percent of a Wii's */
         else if (!strcmp(argv[i], "--sideways")) gamepad_set_sideways(atoi(argv[i + 1])); /* gamepads, keyboard */
         else if (!strcmp(argv[i], "--local-devices")) local_devices = atoi(argv[i + 1]); /* tests: 1 real, 2 simulated */
@@ -1251,12 +1274,6 @@ int main(int argc, char** argv) {
     if (fifo_path && !(fifo_log = fopen(fifo_path, "wb"))) return 1;
     pc_counts = calloc(0x01800000u / 4u, sizeof(u32));
     if (!pc_counts || !cpu_init(&cpu) || !cpu_alloc_mem2(&cpu, WII_MEM2_SIZE)) return 1;
-    /* MEM1 runs on past the 24 MB the game is told about (0x28 and the OS globals still say 24 MB), to hold
-       the module slots (rel.h). fastmem.h's FAST_MEM1_SIZE matches. */
-    free(cpu.ram);
-    cpu.ram = calloc(1, HOST_MEM1_SIZE);
-    cpu.ram_size = HOST_MEM1_SIZE;
-    if (!cpu.ram) return 1;
     cpu.external_read = external_read;
     cpu.external_write = external_write;
     cpu.instruction_fallback = fallback;

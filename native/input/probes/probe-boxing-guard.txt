@@ -1,0 +1,43 @@
+# Wii Sports, from a save: title, Boxing.
+1500 A plug 1
+1508 -
+2500 A+B
+2515 -
+2900 - ptr -0.53 0.57
+3000 A ptr -0.53 0.57
+3010 - ptr -0.53 0.57
+3500 - ptr -0.25 -0.15
+3600 A ptr -0.25 -0.15
+3610 - ptr -0.25 -0.15
+4000 - ptr -0.32 -0.12
+4100 A ptr -0.32 -0.12
+4110 - ptr -0.32 -0.12
+4300 - ptr -0.29 0.52
+4400 A ptr -0.29 0.52
+4410 - ptr -0.29 0.52
+5500 A ptr 0 0
+5510 - ptr 0 0
+6500 A ptr 0 0
+6510 - ptr 0 0
+7600 A ptr 0 0
+7610 - ptr 0 0
+8200 A+B ptr 0 0
+8215 - ptr 0 0
+8600 A ptr 0 0
+8610 - ptr 0 0
+9000 A ptr 0 0
+9010 - ptr 0 0
+9500 - acc 0 0 1 nacc 0 0 1
+# remote 0 -1 0 nunchuk 0 -1 0 at 9600
+9600 - acc 0 -1 0 nacc 0 -1 0
+# remote 0 1 0 nunchuk 0 1 0 at 9750
+9750 - acc 0 1 0 nacc 0 1 0
+# remote 0 -1 0 nunchuk 0 1 0 at 9900
+9900 - acc 0 -1 0 nacc 0 1 0
+# remote 0 1 0 nunchuk 0 -1 0 at 10050
+10050 - acc 0 1 0 nacc 0 -1 0
+# remote 0.7 -0.7 0 nunchuk -0.7 -0.7 0 at 10200
+10200 - acc 0.7 -0.7 0 nacc -0.7 -0.7 0
+# remote -0.7 -0.7 0 nunchuk 0.7 -0.7 0 at 10350
+10350 - acc -0.7 -0.7 0 nacc 0.7 -0.7 0
+10500 - acc 0 0 1 nacc 0 0 1

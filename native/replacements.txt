@@ -1,31 +1,29 @@
-# Game functions replaced by host code in native/src/main.c, for Mario Party 9 (USA, SSQE01). One "address name" per line.
-# Found from PartyRecomp's list by matching function bodies (scripts/port_addresses.py), and by hand where the
-# game's own code differs (the frame rate setter).
-80183790 Link
-80183CD0 OSUnlink
-8017E330 __OSInitAudioSystem
-8017E500 __OSStopAudioSystem
-801B1A10 OSReport
-801817E0 OSFatal
-801D0CC0 WUDInit
-801A80C0 __AXOutInitDSP
-801DD410 GKI_getbuf
-801E5BC8 BTA_HhSendData
-801E5D6C BluetoothTick
-801C6740 MotionPlusCheck
-801A7F80 AICallbackWatch
-801563B0 SoundStartWatch
-80141B30 SoundStartedWatch
-801B17B0 DSPCheckMailToDSP
-801B17F0 DSPSendMailToDSP
-8017E5F0 DCInvalidateRange
-8017E620 DCFlushRange
-8017E650 DCStoreRange
-8017E680 DCFlushRangeNoSync
-8017E6B0 DCStoreRangeNoSync
-8017E6E0 DCZeroRange
-8017E710 ICInvalidateRange
-800043C4 memcpy
-80210418 memmove
-80004714 memset
-80073660 SetFieldsPerFrame
+# Game functions replaced by host code in native/src/main.c, for Wii Sports (USA, RSPE01, revision 1). One "address name"
+# per line. Wii Sports links a 2006 SDK, older than Resort's: the cache, memory and SDK functions were named with
+# Dolphin's signature database (scripts/dsy_names.py), the rest found from Resort's by matching function bodies
+# (scripts/port_addresses.py) and by hand (scripts/dolhunt.py). docs/WII-SPORTS.md says how each was found.
+800EDE5C __OSInitAudioSystem
+800EE024 __OSStopAudioSystem
+80183F18 OSReport
+800EFD3C OSFatal
+80100484 WUDInit
+80105F78 __AXOutInitDSP
+8010B068 GKI_getbuf
+80113EFC BTA_HhSendData
+801140A0 BluetoothTick
+800AC408 DecompressWatch
+80105E60 AICallbackWatch
+80138B00 DSPCheckMailToDSP
+80138B34 DSPSendMailToDSP
+800EE104 DCInvalidateRange
+800EE130 DCFlushRange
+800EE160 DCStoreRange
+800EE190 DCFlushRangeNoSync
+800EE1BC DCStoreRangeNoSync
+800EE1E8 DCZeroRange
+800EE214 ICInvalidateRange
+80004000 memcpy
+800B4DF8 memmove
+80004104 memset
+800A6444 ControllerUpdateWatch
+8019C4D4 ExStatusCalcWatch

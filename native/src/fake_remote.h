@@ -15,6 +15,7 @@ typedef struct {
     s32 pointer;              /* 1 while pointing at the screen */
     float pitch, roll, swing; /* tilt in radians, swing 0 to 1 */
     float nx, ny, nswing;     /* Nunchuk stick, -1 to 1, and a pump of it */
+    float motion[3], nmotion[3]; /* a swing's acceleration this field, remote and Nunchuk, in g (gesture.c) */
     s32 plug;                 /* -1 nothing, 0 take the Nunchuk out, 1 plug it in */
     u32 sample_count;         /* with a real remote: its reports during the field, replayed by the stand-in */
     RemoteSample samples[MAX_SAMPLES];
@@ -26,9 +27,10 @@ void fake_remote_start(void);                    /* from the WUDInit replacement
 u32 fake_remote_buffer(void);                    /* stands in for the Bluetooth buffer pool */
 void fake_remote_send(u32 handle, u32 buffer);   /* the game sends a report to one remote */
 int fake_remote_tick(CPUState* ctx);             /* returns 1 if it redirected ctx to a callback */
-void fake_remote_verify_motion_plus(u32 channel);
 /* Live input from the player. Pitch and roll are radians, swing is 0 to 1. */
 void fake_remote_live(u32 buttons, float x, float y, int pointer, float pitch, float roll, float swing);
+/* Gesture keys the glue doesn't read: V (alt), the middle mouse button (drag), and the mouse, -1 to 1. */
+void fake_remote_live_gestures(int alt, int drag, float mx, float my, int guard, int guard_low);
 void fake_remote_nunchuk(int on);               /* --nunchuk 1: start with it plugged in; before fake_remote_setup */
 /* The stand-in Nunchuk: stick -1 to 1 (up positive), C and Z held, pump 0 to 1, and the key that plugs it in or out. */
 void fake_remote_live_nunchuk(float x, float y, int c, int z, float swing, int plug_key);

@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <SDL3/SDL_keyboard.h>
+#include <SDL3/SDL_mouse.h>
 #include "aurora_glue.h"
 #include "fake_remote.h"
 #include "gamepad.h"
@@ -11,10 +13,17 @@
 #include "gx_thread.h"
 
 #define EFB_WIDTH 640u
-/* The frame buffer the picture is shown from. The hardware's holds 528 lines, but Mario Party 9 (USA) draws and
-   shows 480, so a 528-line buffer left a black band under the picture. 480 lines with the glue's width ratio is
-   exactly 16:9. */
-#define EFB_HEIGHT 480u
+/* The frame buffer: the hardware's full 528 lines. Wii Sports (USA) shows only the top 640 x 456 (its display copy,
+   which the Wii's video interface stretches to the screen's 480 lines), but it uses the lines below as scratch space:
+   every frame it draws the Miis' light maps there (EGG::LightTextureManager draws from the picture's height down to
+   line 528) and copies them out as textures. Without those lines the light maps came out empty, so Miis' bodies were
+   black and their heads flat green. Aurora shows the display copy, so the scratch lines never reach the window. The
+   width ratio below makes the 640 x 456 picture exactly 16:9, as the game draws it for a widescreen TV (IPL.AR in
+   the NAND). */
+#define EFB_HEIGHT 528u
+#define PICTURE_HEIGHT 456u
+#define WIDTH_RATIO (16.0f / 9.0f * (float)PICTURE_HEIGHT / (float)EFB_WIDTH)
+extern float _ZN6aurora3gfx3efb12g_widthRatioE; /* aurora::gfx::efb::g_widthRatio, which the glue sets to 4:3 */
 #define ARRAYS 16u
 #define MAPS 8u
 #define TLUT_SLOTS 20u
@@ -236,6 +245,7 @@ int gx_adapter_start(int argc, char** argv, int quiet, const char* capture, u32 
     for (int i = 1; i + 1 < argc; i++) /* frames before this aren't saved, so a test can capture densely late on */
         if (!strcmp(argv[i], "--capture-from")) capture_from = (u32)atoi(argv[i + 1]);
     active = glue_init(argc, argv, EFB_WIDTH, EFB_HEIGHT, quiet);
+    if (_ZN6aurora3gfx3efb12g_widthRatioE > 1.0f) _ZN6aurora3gfx3efb12g_widthRatioE = WIDTH_RATIO; /* 0: following the window */
     return active;
 }
 
@@ -253,7 +263,10 @@ static u32 usable_blend(u32 value) {
     return (value & ~0xF000u) | (LOGIC_COPY << 12);
 }
 
+static u32 sent_bp[0x100]; /* what aurora holds for each BP register */
+
 static void forward_bp(u32 reg, u32 value) {
+    sent_bp[reg & 0xFFu] = value & 0xFFFFFFu;
     packet[0] = 0x61;
     store_be(packet + 1, (reg << 24) | value, 4);
     glue_write(packet, 5);
@@ -326,8 +339,12 @@ static void efb_copy(const GxState* s, u32 value) {
     stamp_copy(target);
 }
 
+/* The TEV's colour registers and konst colours share BP 0xE0-0xE7 (bit 23 says which); kept apart for the log. */
+static u32 tev_regs[2][8];
+
 void gx_adapter_bp(const GxState* s, u32 reg, u32 value) {
     if (!active) return;
+    if (reg >= 0xE0u && reg <= 0xE7u) tev_regs[(value >> 23) & 1u][reg - 0xE0u] = value & 0x7FFFFFu;
     switch (reg) {
     case BP_DONE: /* the game may reuse memory after this, so aurora has to catch up first */
     case BP_TOKEN_RAISE:
@@ -525,6 +542,45 @@ static void log_draw(const GxState* s, const GxDraw* d) {
             s->bp[BP_Z_MODE], s->bp[BP_BLEND], s->bp[0xF3], s->bp[BP_GEN_MODE], cull_mode(s->bp[BP_GEN_MODE]),
             s->xf[0x100C], s->xf[0x100D], s->xf[0x100A], s->xf[0x100E], s->xf[0x1010],
             ((s->bp[BP_GEN_MODE] >> 10) & 15u) + 1u, s->bp[0xE0] & 0xFFFFFFu, s->bp[0xE1] & 0xFFFFFFu);
+    { /* every stage, for draws with more than three */
+        u32 stages = ((s->bp[BP_GEN_MODE] >> 10) & 15u) + 1u;
+        fprintf(report, "  stages");
+        for (u32 i = 0; i < stages; i++)
+            fprintf(report, " [%u o%03X c%06X a%06X]", i, (s->bp[0x28 + i / 2] >> (12 * (i & 1))) & 0xFFFu,
+                    s->bp[0xC0 + 2 * i] & 0xFFFFFFu, s->bp[0xC1 + 2 * i] & 0xFFFFFFu);
+        fprintf(report, "\n  ksel");
+        for (u32 i = 0; i < 8; i++) fprintf(report, " %06X", s->bp[0xF6 + i] & 0xFFFFFFu);
+        fprintf(report, " regC");
+        for (u32 i = 0; i < 8; i++) fprintf(report, " %06X", tev_regs[0][i]);
+        fprintf(report, " regK");
+        for (u32 i = 0; i < 8; i++) fprintf(report, " %06X", tev_regs[1][i]);
+        fprintf(report, " mat1 %08X amb1 %08X chan1 %08X %08X lights", s->xf[0x100D], s->xf[0x100B], s->xf[0x100F],
+                s->xf[0x1011]);
+        for (u32 l = 0; l < 8; l++) fprintf(report, " %08X", s->xf[0x600 + l * 16 + 3]); /* each light's colour */
+        fprintf(report, "\n");
+        if ((s->bp[BP_GEN_MODE] >> 16) & 7u) { /* indirect texturing: matrices, each stage's command, scale, ref */
+            fprintf(report, "  ind mtx");
+            for (u32 i = 0x06; i <= 0x0E; i++) fprintf(report, " %06X", s->bp[i] & 0xFFFFFFu);
+            fprintf(report, " cmd");
+            for (u32 i = 0; i < stages; i++) fprintf(report, " %06X", s->bp[0x10 + i] & 0xFFFFFFu);
+            fprintf(report, " scale %06X %06X ref %06X su", s->bp[0x25] & 0xFFFFFFu, s->bp[0x26] & 0xFFFFFFu,
+                    s->bp[0x27] & 0xFFFFFFu);
+            for (u32 i = 0; i < 4; i++)
+                fprintf(report, " %06X/%06X", s->bp[0x30 + 2 * i] & 0xFFFFFFu, s->bp[0x31 + 2 * i] & 0xFFFFFFu);
+            fprintf(report, " texgen0 %08X %08X\n", s->xf[0x1040], s->xf[0x1050]);
+        }
+        /* Each texture coordinate's matrices: the one XF matrix index A/B picks, then the post-transform one. */
+        u32 gens = s->xf[0x103F] & 15u;
+        for (u32 i = 0; i < gens && i < 8; i++) {
+            u32 sel = i < 4 ? (s->xf[0x1018] >> (6 + 6 * i)) & 63u : (s->xf[0x1019] >> (6 * (i - 4))) & 63u;
+            u32 post = s->xf[0x1050 + i] & 63u;
+            fprintf(report, "  tc%u gen %08X mtx %u:", i, s->xf[0x1040 + i], sel);
+            for (u32 k = 0; k < 12; k++) fprintf(report, " %.3f", xf_value(s, sel * 4u + k));
+            fprintf(report, " post %u%s:", post, (s->xf[0x1050 + i] & 0x100u) ? " norm" : "");
+            for (u32 k = 0; k < 12; k++) fprintf(report, " %.3f", xf_value(s, 0x500u + post * 4u + k));
+            fprintf(report, "\n");
+        }
+    }
     /* The TEV in full, for draws whose colours come out wrong: order, combiners, constants, swaps, and map 1. */
     GxTexture t1 = {0};
     int textured1 = gx_texture_info(s, 1, &t1);
@@ -573,12 +629,102 @@ static void log_draw(const GxState* s, const GxDraw* d) {
     }
 }
 
+/* A TEV stage's colour op writes only the colour of its register; the alpha keeps the value the game loaded. Aurora
+   (f77492f) counts the whole register as written by such a stage, so, unless something read the register first, a
+   later read of its alpha gets 0. Wii Sports' Miis hit this: the first stage puts the shirt colour in C2, and the
+   last multiplies by A2 (255), so every body came out black. Each such read is swapped here for a constant with the
+   register's alpha (ZERO, ONE, HALF, or a konst fraction when the stage leaves its konst free), which is what the
+   hardware reads. The patched registers go to aurora only; the game's own values come back once a draw no longer
+   needs them. */
+static int tev_patched;
+
+static u32 tev_reg_alpha(u32 reg) { /* the alpha the game loaded into TEV register 0-3 (PREV, C0, C1, C2) */
+    s32 a = (s32)((tev_regs[0][reg * 2u] >> 12) & 0x7FFu);
+    if (a & 0x400) a -= 0x800; /* 11-bit signed */
+    return a < 0 ? 0u : a > 255 ? 255u : (u32)a;
+}
+
+static u32 konst_fraction(u32 v) { /* the konst selection 0-7 (1, 7/8 ... 1/8) nearest v/255 */
+    u32 best = 0, best_err = 0xFFFFFFFFu;
+    for (u32 k = 0; k < 8; k++) {
+        u32 at = (8u - k) * 255u / 8u, err = at > v ? at - v : v - at;
+        if (err < best_err) best = k, best_err = err;
+    }
+    return best;
+}
+
+static void fix_tev_alpha_reads(const GxState* s) {
+    u32 stages = ((s->bp[BP_GEN_MODE] >> 10) & 15u) + 1u, want[0x40];
+    for (u32 i = 0; i < 32; i++) want[i] = s->bp[0xC0u + i] & 0xFFFFFFu;
+    for (u32 i = 0; i < 8; i++) want[32 + i] = s->bp[0xF6u + i] & 0xFFFFFFu;
+    u32 written = 0, loaded = 0, alpha_written = 0;
+    int changed = 0;
+    for (u32 i = 0; i < stages; i++) {
+        u32* c = &want[2 * i];
+        u32* a = &want[2 * i + 1];
+        u32* ks = &want[32 + i / 2];
+        u32 kc_shift = (i & 1u) ? 14u : 4u, ka_shift = (i & 1u) ? 19u : 9u;
+        for (u32 k = 0; k < 4; k++) { /* colour args a b c d: 0-7 are PREV C0 C1 C2 colour/alpha pairs */
+            u32 shift = 12u - 4u * k, arg = (*c >> shift) & 15u;
+            if (arg >= 8u) continue;
+            u32 reg = arg >> 1, bit = 1u << reg;
+            if (!(written & bit)) {
+                loaded |= bit;
+            } else if ((arg & 1u) && !(loaded & bit) && !(alpha_written & bit)) {
+                u32 v = tev_reg_alpha(reg), rep;
+                int konst_free = 1;
+                for (u32 j = 0; j < 4; j++) konst_free &= ((*c >> (12u - 4u * j)) & 15u) != 0xEu;
+                if (v == 0) rep = 0xFu;
+                else if (v == 255) rep = 0xCu;
+                else if (v == 128) rep = 0xDu;
+                else if (konst_free) {
+                    rep = 0xEu;
+                    *ks = (*ks & ~(31u << kc_shift)) | (konst_fraction(v) << kc_shift);
+                } else rep = v > 191 ? 0xCu : v > 64 ? 0xDu : 0xFu;
+                *c = (*c & ~(15u << shift)) | (rep << shift);
+                changed = 1;
+            }
+        }
+        written |= 1u << ((*c >> 22) & 3u);
+        for (u32 k = 0; k < 4; k++) { /* alpha args a b c d: 0-3 are PREV A0 A1 A2 */
+            u32 shift = 13u - 3u * k, arg = (*a >> shift) & 7u;
+            if (arg >= 4u) continue;
+            u32 bit = 1u << arg;
+            if (!(written & bit)) {
+                loaded |= bit;
+            } else if (!(loaded & bit) && !(alpha_written & bit)) {
+                u32 v = tev_reg_alpha(arg), rep = 7u;
+                int konst_free = 1;
+                for (u32 j = 0; j < 4; j++) konst_free &= ((*a >> (13u - 3u * j)) & 7u) != 6u;
+                if (v != 0 && konst_free) {
+                    rep = 6u;
+                    *ks = (*ks & ~(31u << ka_shift)) | (konst_fraction(v) << ka_shift);
+                } else if (v != 0) {
+                    continue; /* no constant fits: left as it was */
+                }
+                *a = (*a & ~(7u << shift)) | (rep << shift);
+                changed = 1;
+            }
+        }
+        u32 out = (*a >> 22) & 3u, bit = 1u << out;
+        if (!(written & bit)) loaded |= bit, written |= bit;
+        alpha_written |= bit;
+    }
+    if (!changed && !tev_patched) return;
+    for (u32 i = 0; i < 40; i++) {
+        u32 reg = i < 32 ? 0xC0u + i : 0xF6u + (i - 32);
+        if (sent_bp[reg] != want[i]) forward_bp(reg, want[i]);
+    }
+    tev_patched = changed;
+}
+
 void gx_adapter_draw(const GxState* s, const GxDraw* d, const u8* p, u32 size) {
     if (!active) return;
     const GxLayout* l = d->layout;
     /* With everything culled, the hardware drops triangles but still draws lines and points. */
     if (log_until && logging()) log_draw(s, d);
     if (cull_mode(s->bp[BP_GEN_MODE]) == CULL_ALL && d->primitive < GX_LINES) return;
+    fix_tev_alpha_reads(s);
     bind_textures(s);
     u32 tex0 = (s->bp[0x94] & 0xFFFFFFu) << 5, tex1 = (s->bp[0x95] & 0xFFFFFFu) << 5;
     if (group.count && (group.zmode != s->bp[BP_Z_MODE] || group.ztex != s->bp[BP_Z_TEXTURE] ||
@@ -693,6 +839,15 @@ int gx_adapter_frame(void) {
                          input.roll, input.swing);
         fake_remote_live_nunchuk(input.nunchuk_x, input.nunchuk_y, input.nunchuk_c, input.nunchuk_z,
                                  input.nunchuk_swing, input.nunchuk_plug);
+        /* Gesture keys the glue doesn't read (gesture.c): V, and the middle mouse button, only while the game's
+           window has the keyboard (its only window). */
+        int focused = SDL_GetKeyboardFocus() != NULL;
+        const bool* keys = SDL_GetKeyboardState(NULL);
+        float mx, my;
+        SDL_MouseButtonFlags mouse = SDL_GetMouseState(&mx, &my);
+        fake_remote_live_gestures(focused && keys && keys[SDL_SCANCODE_V], focused && (mouse & SDL_BUTTON_MMASK) != 0,
+                                  input.pointer_x, input.pointer_y, focused && keys && keys[SDL_SCANCODE_G],
+                                  focused && keys && keys[SDL_SCANCODE_T]);
     }
     return running;
 }

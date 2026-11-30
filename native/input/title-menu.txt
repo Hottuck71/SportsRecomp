@@ -1,0 +1,15 @@
+# Wii Sports: past the health screen and the title (A and B), make the save, then the sport menu.
+1500 A
+1508 -
+2500 A+B
+2512 -
+4150 - ptr -0.29 0.52
+4200 A ptr -0.29 0.52
+4210 - ptr -0.29 0.52
+6600 A ptr 0 0
+6610 -
+7600 B
+7610 A+B
+7680 -
+8300 A+B
+8400 -

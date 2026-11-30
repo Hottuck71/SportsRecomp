@@ -9,7 +9,7 @@
    turning it, like a Wii Remote. Pressing the right stick re-centres it. A pad with an accelerometer also gives
    real motion: tilting and shaking it moves the stand-in remote the same way.
 
-   Sideways (on by default; Mario Party 9 is played with the Wii Remote held sideways, d-pad on the left): the d-pad
+   Sideways (off by default, as Wii Sports holds the Wii Remote upright; on for games held sideways): the d-pad
    and left stick are turned to match, so up on the pad is up on the screen, and the face buttons become the ones
    under a sideways remote's right thumb: A (bottom) is 2, B (right) is 1, X (left) is A, Y (top) is B. The right
    trigger stays B and the right stick stays the pointer, for the minigames played pointing. Pressing the left
@@ -69,7 +69,7 @@ static Pad pads[GAMEPAD_SLOTS];
 static int ready, failed;
 static Uint64 last_ns;
 static u32 seen, frames_with_input, turns_switched;
-static volatile int sideways = 1;
+static volatile int sideways = 0;
 
 void gamepad_set_sideways(int on) {
     sideways = on != 0;
@@ -206,7 +206,8 @@ static void read_pad(Pad* p, float dt) {
     }
     in.buttons = gamepad_turn(in.buttons);
     if (axis(g, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > TRIGGER_DOWN) in.buttons |= WII_B; /* B either way: pointing games */
-    in.swing = SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) ? 1.0f : 0.0f;
+    in.swing = SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) ? 1.0f : 0.0f; /* gesture.c's swing */
+    in.alt = SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) ? 1 : 0;       /* and its second key */
 
     /* The pointer: the right stick, and the gyro if there is one. */
     float rx = axis(g, SDL_GAMEPAD_AXIS_RIGHTX), ry = axis(g, SDL_GAMEPAD_AXIS_RIGHTY);
@@ -230,13 +231,14 @@ static void read_pad(Pad* p, float dt) {
     in.pointer = fabsf(p->x) <= 1.0f && fabsf(p->y) <= 1.0f;
 
     /* Real motion: gravity and shakes as the remote's accelerometer would feel them. SDL's axes for a pad held
-       in front of you: +x right, +y up, +z towards you. The stand-in's: +x for a tilt to the right, +y for the tip
-       tipped up, +z up. */
+       in front of you: +x right, +y up, +z towards you. A Wii Remote's accelerometer: +x its left side, +y from
+       its tip towards its base (towards you, for a remote pointed at the screen), +z up out of its buttons; the pad
+       is held as a remote pointed at the screen would be. */
     float a[3];
     if (p->accel && !tilting && SDL_GetGamepadSensorData(g, SDL_SENSOR_ACCEL, a, 3)) {
         in.motion = 1;
         in.accel[0] = -a[0] / SDL_STANDARD_GRAVITY;
-        in.accel[1] = -a[2] / SDL_STANDARD_GRAVITY;
+        in.accel[1] = a[2] / SDL_STANDARD_GRAVITY;
         in.accel[2] = a[1] / SDL_STANDARD_GRAVITY;
     }
     if (in.buttons || in.swing > 0 || rx || ry || lx || ly) frames_with_input++;
@@ -319,7 +321,7 @@ int gamepad_self_test(void) {
     desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
     desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
     desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
-    desc.name = "Party9Recomp test pad";
+    desc.name = "SportsRecomp test pad";
     SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
     if (!id) {
         printf("couldn't make a virtual gamepad: %s\n", SDL_GetError());

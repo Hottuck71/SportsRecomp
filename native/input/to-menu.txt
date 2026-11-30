@@ -1,3 +1,0 @@
-# From the title screen to the sports menu, with a save that has seen the intro.
-600 A
-620 -

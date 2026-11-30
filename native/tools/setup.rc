@@ -1,4 +1,4 @@
-// Resources for Party9Recomp-<version>-Setup.exe: its manifest (no administrator rights, modern controls) and version
+// Resources for SportsRecomp-<version>-Setup.exe: its manifest (no administrator rights, modern controls) and version
 // details. See setup.c.
 #include <winver.h>
 
@@ -18,12 +18,12 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "CompanyName", "Lane Carle (crazyman12)"
-            VALUE "FileDescription", "Party9Recomp Setup"
+            VALUE "FileDescription", "SportsRecomp Setup"
             VALUE "FileVersion", "0.1.0.0"
-            VALUE "InternalName", "Party9Recomp-Setup"
-            VALUE "LegalCopyright", "Party9Recomp is free software (GPL-3.0). Mario Party 9 is Nintendo's; no part of it is included."
-            VALUE "OriginalFilename", "Party9Recomp-Setup.exe"
-            VALUE "ProductName", "Party9Recomp"
+            VALUE "InternalName", "SportsRecomp-Setup"
+            VALUE "LegalCopyright", "SportsRecomp is free software (GPL-3.0). Wii Sports is Nintendo's; no part of it is included."
+            VALUE "OriginalFilename", "SportsRecomp-Setup.exe"
+            VALUE "ProductName", "SportsRecomp"
             VALUE "ProductVersion", "0.1.0.0"
         END
     END

@@ -16,7 +16,7 @@
 
 #define FAST_MEM1 0x80000000u
 #define FAST_MEM2 0x90000000u
-#define FAST_MEM1_SIZE 0x02000000u /* 24 MB for the game, then the module slots (rel.h) */
+#define FAST_MEM1_SIZE 0x01800000u
 #define FAST_MEM2_SIZE 0x04000000u
 
 static inline u8* fast_host(CPUState* cpu, u32 addr, u32 size) {

@@ -1,12 +1,12 @@
 # Building the toolkit
 
-> Party9Recomp's toolkit is ResortRecomp's, with this repository's runtime and launcher. Build the base toolkit as
+> SportsRecomp's toolkit is ResortRecomp's, with this repository's runtime and launcher. Build the base toolkit as
 > below (the scripts still call it ResortRecomp), then with it in a folder, `scripts\build_launcher.ps1 -Toolkit
-> <folder> -ImGui <imgui> -Sdl <SDL>` builds Party9Recomp's `Launcher.exe`, `PairRemote.exe` and `PairJoyCon.exe` and copies the
-> runtime (`native\src`, `native\replacements.txt`, `native\builder\game.mk`, `native\include`) into it, and
-> `scripts\make_release.ps1 -Toolkit <folder>` makes the release zip and the Setup exe from it, checking that
-> nothing personal or from the game is inside. The scripts for building by hand from a disc image: `unlz11.py`,
-> `rel_info.py`, `rel_build.py`, `add_hooks.py`.
+> <folder> -ImGui <imgui> -Sdl <SDL>` builds SportsRecomp's `Launcher.exe`, `PairRemote.exe` and `PairJoyCon.exe` and
+> copies the runtime (`native\src`, `native\replacements.txt`, `native\builder\game.mk`, `native\include`) into it,
+> and `scripts\make_release.ps1 -Toolkit <folder>` makes the release zip and the Setup exe from it, checking that
+> nothing personal or from the game is inside. For finding addresses by hand: `dolhunt.py` (disassembly, callers,
+> references) and `dsy_names.py` (Dolphin's signature database).
 
 The toolkit is what a release offers: the launcher, the runtime as source, the graphics library, the translator,
 and a C compiler. **Building it never needs the game**, and nothing in it is made from the game. The game is only
@@ -51,6 +51,6 @@ Everyone playing together online needs the same version: the version is part of 
 | `native/builder/game.mk` | The game build each player's PC runs |
 | `native/relay` | The online relay server |
 | `native/patches` | Changes to DolRecomp and aurora |
-| `native/input` | Input scripts for automated testing |
+| `native/input` | Input scripts for automated testing (`to-<sport>.txt` play into each sport from a save) |
 | `native/toolkit` | The toolkit's README and licence notes |
 | `scripts` | The build |

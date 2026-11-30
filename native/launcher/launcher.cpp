@@ -1,6 +1,6 @@
 // The launcher: set up the game from your own disc image, make Miis, and start a game alone or online.
 //
-// Play:      pick your Mario Party 9 disc image (or an extracted folder). It is extracted with DolphinTool
+// Play:      pick your Wii Sports disc image (or an extracted folder). It is extracted with DolphinTool
 //            from your own Dolphin, and its main.dol must match the one this build was translated from.
 // Mii Maker: edits the Mii database in the game's save folder, which the game shows as its Miis.
 // Wii Remote: pairs a Wii Remote with Windows through PairRemote.exe, and checks one is connected.
@@ -47,8 +47,9 @@ namespace fs = std::filesystem;
 
 namespace {
 
-// The main.dol this build was translated from: Mario Party 9, USA (SSQE01).
-constexpr const char* kMainDolSha256 = "1f2d4e9792ca8b57cd2eb42464d66151ddbfbb4bf5ea37010349cce6e50282e1";
+// The main.dol this build was translated from: Wii Sports, USA (RSPE01), revision 1 (the disc sold from 2007, and the
+// one bundled with most Wiis). An NKit image of it has the same main.dol.
+constexpr const char* kMainDolSha256 = "dd68fe55d6c3d558ecb5a648457ca050dda9c1f6e403c02626017c729a575354";
 constexpr int kDefaultPort = 51010;
 
 fs::path g_dir;  // where the launcher is
@@ -118,7 +119,7 @@ std::string check_game(const fs::path& folder) {
     if (folder.empty()) return "no extracted game found there";
     std::string hash = sha256_file(folder / "sys" / "main.dol");
     if (hash != kMainDolSha256)
-        return "this isn't the version this build was made from: it needs Mario Party 9 for the USA (SSQE01)";
+        return "this isn't the version this build was made from: it needs Wii Sports for the USA (RSPE01), revision 1";
     return "";
 }
 
@@ -186,7 +187,7 @@ fs::path nand_folder() {
     // What a console has before any game runs: the game's data folder (made when it's installed) and the Wii
     // Menu's Mii database, empty, as the game's own format routine writes it. Without them the game stops at
     // "Could not access Wii system memory" (a new save folder, as a release copy starts with).
-    fs::create_directories(nand / "title" / "00010000" / "53535145" / "data", ec);
+    fs::create_directories(nand / "title" / "00010000" / "52535045" / "data", ec);
     fs::path db = nand / "shared2" / "menu" / "FaceLib" / "RFL_DB.dat";
     if (!fs::exists(db)) {
         fs::create_directories(db.parent_path(), ec);
@@ -235,9 +236,8 @@ int gfx_fullscreen() { return gfx("gfx_fullscreen", 0, 0, 1); }
 int gfx_window() { return gfx("gfx_window", 0, 0, 3); }
 int gfx_backend() { return gfx("gfx_backend", 0, 0, 3); }
 int gfx_gpu() { return gfx("gfx_gpu", 0, 0, 1); }
-int gfx_fps() { return gfx("gfx_fps", 30, 30, 60) >= 60 ? 60 : 30; }
 int rumble() { return gfx("rumble", 1, 0, 1); }
-int sideways() { return gfx("sideways", 1, 0, 1); } // gamepads and keyboard as a sideways Wii Remote
+int sideways() { return gfx("sideways", 0, 0, 1); } // gamepads and keyboard as a sideways Wii Remote (Wii Sports: upright)
 void set_gfx(const char* key, int value) {
     g_settings[key] = std::to_string(value);
     save_settings();
@@ -248,18 +248,18 @@ std::wstring graphics_args() {
            std::to_wstring(gfx_aniso()) + L" --vsync " + std::to_wstring(gfx_vsync()) + L" --fullscreen " +
            std::to_wstring(gfx_fullscreen()) + L" --window-size " + wide(kWindowSizes[gfx_window()]) + L" --backend " +
            wide(kBackends[gfx_backend()]) + L" --gpu " + wide(kGpus[gfx_gpu()]) + L" --rumble " + std::to_wstring(rumble()) +
-           L" --fps " + std::to_wstring(gfx_fps()) + L" --sideways " + std::to_wstring(sideways());
+           L" --sideways " + std::to_wstring(sideways());
 }
 
 fs::path game_exe() {
-    return builder::available(g_dir) ? builder::game_exe(g_dir) : g_dir / "Party9Recomp-Game.exe";
+    return builder::available(g_dir) ? builder::game_exe(g_dir) : g_dir / "SportsRecomp-Game.exe";
 }
 
 // The graphics library keeps its shader cache in a folder named after the app. The toolkit's prebuilt graphics glue
-// still carries Resort's name, so without this Mario Party 9 would share (and could damage) Resort's cache.
+// was made for Resort, so without this Wii Sports would share (and could damage) Resort's cache.
 fs::path cache_folder() {
     const char* appdata = std::getenv("APPDATA");
-    fs::path folder = appdata ? fs::u8path(appdata) / "Mario Party 9" : g_dir / "cache";
+    fs::path folder = appdata ? fs::u8path(appdata) / "Wii Sports Recomp" : g_dir / "cache";
     std::error_code ec;
     fs::create_directories(folder, ec);
     return folder;
@@ -354,7 +354,7 @@ void build_again(builder::Mode mode) {
     std::string failed = builder::build(g_dir, folder / "sys" / "main.dol", kMainDolSha256, mode,
                                         [](const std::string& line) { g_setup.set(line); });
     g_setup.set(!failed.empty() ? "Not built: " + failed
-                : mode == builder::Mode::Measuring ? "Measuring copy ready. Play normally for 10 minutes or more, in a few different minigames, then close the game and press Finish."
+                : mode == builder::Mode::Measuring ? "Measuring copy ready. Play normally for 10 minutes or more, in a few different sports, then close the game and press Finish."
                 : mode == builder::Mode::Fast ? "Done: the faster version is ready."
                                               : "Back to the ordinary version.");
     g_setup.runs++;
@@ -381,7 +381,7 @@ std::string game_problem() {
 
 // ---- Save data: Miis and the game's records, to and from a zip ----
 
-const char* const kSaveParts[] = {"shared2/menu/FaceLib/RFL_DB.dat", "title/00010000/53535145/data"};
+const char* const kSaveParts[] = {"shared2/menu/FaceLib/RFL_DB.dat", "title/00010000/52535045/data"};
 std::mutex g_save_lock;
 std::string g_save_export_to, g_save_import_from, g_save_message;
 
@@ -432,7 +432,7 @@ std::string import_save(const fs::path& zip) {
             if (e.is_regular_file()) files.push_back(std::string(kSaveParts[1]) + "/" + e.path().filename().u8string());
     if (files.empty()) {
         fs::remove_all(unpack, ec);
-        return "That zip has no Mario Party 9 save in it (it needs " + std::string(kSaveParts[0]) + " or " +
+        return "That zip has no Wii Sports save in it (it needs " + std::string(kSaveParts[0]) + " or " +
                kSaveParts[1] + ").";
     }
     // The save being replaced is kept, in save-backups beside the launcher.
@@ -512,7 +512,7 @@ void save_data_section(SDL_Window* window) {
     if (!ImGui::TreeNode("Save data")) return;
     ImGui::TextWrapped("Your Miis and the game's records, as one zip: to keep a copy, move to another PC, or share.");
     static const SDL_DialogFileFilter zip_filter[] = {{"Zip files", "zip"}};
-    if (ImGui::Button("Export save...")) SDL_ShowSaveFileDialog(on_save_export, nullptr, window, zip_filter, 1, "MarioParty9-save.zip");
+    if (ImGui::Button("Export save...")) SDL_ShowSaveFileDialog(on_save_export, nullptr, window, zip_filter, 1, "WiiSports-save.zip");
     ImGui::SameLine();
     if (ImGui::Button("Import save...")) SDL_ShowOpenFileDialog(on_save_import, nullptr, window, zip_filter, 1, nullptr, false);
     ImGui::TextDisabled("Importing replaces your Miis and records; the old ones are kept in save-backups first.");
@@ -539,7 +539,7 @@ void play_tab(SDL_Window* window) {
     fs::path game = game_folder_in(resolve(setting("game")));
     std::string state = game_problem();
     bool ready = state.empty();
-    ImGui::TextWrapped("This plays your own copy of Mario Party 9. Pick its disc image once; the launcher extracts "
+    ImGui::TextWrapped("This plays your own copy of Wii Sports. Pick its disc image once; the launcher extracts "
                        "it with DolphinTool from your Dolphin and checks it is the USA release this build was made from.");
     ImGui::Spacing();
     ImGui::InputText("Disc image", g_image, sizeof g_image);
@@ -581,9 +581,9 @@ void play_tab(SDL_Window* window) {
     bool turned = sideways() != 0;
     if (ImGui::Checkbox("Sideways controls", &turned)) set_gfx("sideways", turned);
     ImGui::SameLine();
-    hint("gamepads and the keyboard act as a Wii Remote held sideways, as Mario Party 9 is mostly played: the d-pad "
-         "matches the screen, A (bottom button) or Z is 2, B (right button) or X is 1. F8 or pressing a gamepad's left "
-         "stick switches in the game. Real Wii Remotes aren't changed.");
+    hint("off for Wii Sports, which holds the Wii Remote upright. On, gamepads and the keyboard act as a Wii Remote held "
+         "sideways: the d-pad matches the screen, A (bottom button) or Z is 2, B (right button) or X is 1. F8 or pressing "
+         "a gamepad's left stick switches in the game. Real Wii Remotes aren't changed.");
     builder::Mode mode;
     if (builder::available(g_dir) && ready && builder::built(g_dir, kMainDolSha256, &mode) && ImGui::TreeNode("Speed (for slower PCs)")) {
         ImGui::BeginDisabled(g_setup.busy);
@@ -612,10 +612,14 @@ void play_tab(SDL_Window* window) {
     // A real Wii Remote's own Nunchuk works as it is: its reports pass straight to the game. The keys below are
     // for the keyboard's stand-in remote, used while no real one is connected.
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextDisabled("Keys: Z = A, X = B, H = Home, F12 = save a picture. Nunchuk: N plugs it in or takes it out "
-                        "when the game asks (Archery, Cycling, and Power Cruising need it), I J K L stick, Q = C, "
-                        "E = Z, F pumps it. With a Wii Remote and no sensor bar: C re-centres the pointer, F9 and "
-                        "F10 flip it, and pressing A when asked to point at the screen centres it.");
+    ImGui::TextDisabled("Keys: Z = A, X = B, H = Home, F12 = save a picture. Swings: Space is the sport's main swing "
+                        "(forehand, bat, bowl, golf shot, right punch), V the other (backhand, practice golf swing, "
+                        "left punch), F a left punch; or hold the middle mouse button and flick the mouse. Tennis serve: "
+                        "Space tosses, Space again hits. Boxing: G guards the face, T the body, A and D lean. Bowling: "
+                        "hold Space to step up, let go to bowl, A and D for spin. Golf: hold Space longer for a "
+                        "harder shot. A gamepad's left and right bumpers swing too. Nunchuk: N plugs it in or takes "
+                        "it out, I J K L stick, Q = C, E = Z. With a Wii Remote and no sensor bar: C re-centres the "
+                        "pointer, F9 and F10 flip it, and pressing A when asked to point at the screen centres it.");
     ImGui::PopTextWrapPos();
 }
 
@@ -678,12 +682,6 @@ void graphics_tab() {
     if (ImGui::Checkbox("VSync", &vsync)) set_gfx("gfx_vsync", vsync);
     ImGui::SameLine();
     hint("waits for the screen; turn off if the picture stutters. The game's speed doesn't change.");
-    bool fps60 = gfx_fps() == 60;
-    if (ImGui::Checkbox("60 fps everywhere", &fps60)) set_gfx("gfx_fps", fps60 ? 60 : 30);
-    ImGui::SameLine();
-    hint("off by default: scenes that run at 30 fps on the Wii run at 60 at their normal speed, using the game's own "
-         "frame rate setting; it needs about twice the processor and graphics card time. Online games always use the "
-         "Wii's rates.");
     bool fullscreen = gfx_fullscreen() != 0;
     if (ImGui::Checkbox("Start in full screen", &fullscreen)) set_gfx("gfx_fullscreen", fullscreen);
 
@@ -700,11 +698,11 @@ void graphics_tab() {
     static const int backends[] = {0, 1, 2, 3};
     choose("Graphics API", "gfx_backend", gfx_backend(), backends, kBackendNames, 4);
     hint("Automatic picks Direct3D 12. Vulkan prepares a new scene's shaders faster, so the stutter the first time "
-         "you see a board or minigame is shorter. If the game won't start or draws wrongly, try another; Direct3D 11 "
+         "you see a sport or menu is shorter. If the game won't start or draws wrongly, try another; Direct3D 11 "
          "suits older graphics cards.");
     ImGui::Separator();
     if (ImGui::Button("Back to the defaults")) {
-        for (const char* key : {"gfx_scale", "gfx_aniso", "gfx_vsync", "gfx_fullscreen", "gfx_window", "gfx_backend", "gfx_gpu", "gfx_fps"})
+        for (const char* key : {"gfx_scale", "gfx_aniso", "gfx_vsync", "gfx_fullscreen", "gfx_window", "gfx_backend", "gfx_gpu"})
             g_settings.erase(key);
         save_settings();
     }
@@ -740,15 +738,15 @@ void apply_theme(SDL_Window* window) {
 
 void about_tab(SDL_Window* window) {
     std::string v = builder::available(g_dir) ? builder::version(g_dir) : kVersion;
-    ImGui::Text("Party9Recomp %s", v.c_str());
+    ImGui::Text("SportsRecomp %s", v.c_str());
     ImGui::Text("Launcher and toolkit by %s", kAuthor);
     ImGui::Spacing();
     static const int themes[] = {0, 1, 2};
     static const char* const theme_names[] = {"As Windows is set", "Light", "Dark"};
     if (choose("Look", "theme", theme_setting(), themes, theme_names, 3)) apply_theme(window);
     ImGui::Separator();
-    hint("Party9Recomp plays your own copy of Mario Party 9 (USA, SSQE01) on a PC. It contains no part of the game: "
-         "your own disc is translated and built on this PC. Mario Party 9 is Nintendo's; this project isn't made or "
+    hint("SportsRecomp plays your own copy of Wii Sports (USA, RSPE01, revision 1) on a PC. It contains no part of the "
+         "game: your own disc is translated and built on this PC. Wii Sports is Nintendo's; this project isn't made or "
          "endorsed by Nintendo.");
     hint("Game code translated with DolRecomp (GPL-3.0). This project is GPL-3.0; see licenses/ for every part's licence.");
     hint("Mii pictures and icons: My Avatar Editor, (c) 2009 Trevor McCauley, MIT licence (licenses/MyAvatarEditor.txt).");
@@ -927,7 +925,7 @@ int main(int argc, char** argv) {
     // so the look can be checked without capturing the screen.
     const bool shot = argc > 3 && std::string(argv[1]) == "--shot";
     if (!SDL_Init(SDL_INIT_VIDEO)) return 1;
-    SDL_Window* window = SDL_CreateWindow("Party9Recomp", 1100, 720,
+    SDL_Window* window = SDL_CreateWindow("SportsRecomp", 1100, 720,
                                           shot ? SDL_WINDOW_HIDDEN : (SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY));
     SDL_Renderer* renderer = SDL_CreateRenderer(window, nullptr);
     SDL_SetRenderVSync(renderer, 1);

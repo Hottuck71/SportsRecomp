@@ -1,22 +1,22 @@
-# How Party9Recomp works
+# How SportsRecomp works
 
-This is ResortRecomp's design, which Party9Recomp shares; what Mario Party 9 adds (REL modules, the controllers, the
-frame rate) is in [MARIO-PARTY-9.md](MARIO-PARTY-9.md).
+This is ResortRecomp's design, which SportsRecomp shares; what Wii Sports needed (its older SDK, the Miis' light
+maps, swings without a remote) is in [WII-SPORTS.md](WII-SPORTS.md).
 
 ## From a disc to a PC program, on the player's PC
 
 1. **Extract.** Dolphin's `DolphinTool` unpacks the player's disc image. The launcher checks `sys/main.dol`'s
-   SHA-256 against the one release this project supports (Mario Party 9 USA, SSQE01).
+   SHA-256 against the one release this project supports (Wii Sports USA, revision 1, RSPE01).
 2. **Translate.** [DolRecomp](https://github.com/ExpansionPak/DolRecomp) turns the PowerPC machine code in
-   `main.dol` into C: about 400 files of straight-line C, one per 16 KB of code, with every instruction spelled out
+   `main.dol` into C: about 200 files of straight-line C, one per 16 KB of code, with every instruction spelled out
    on an emulated register file. It runs in seconds.
 3. **Hook.** The launcher adds a check at the entry of each function the runtime replaces (listed in
    `native/replacements.txt`), so a call from anywhere reaches the runtime's own version.
 4. **Compile.** The bundled GCC compiles the translation together with the runtime and links the graphics library:
    `native/builder/game.mk`, about 10 minutes.
 5. **Optionally, tune.** A measuring build counts how the code runs while the player plays; a final build uses those
-   counts (GCC's profile-guided optimization) to lay out hot code together: 36% faster after two minutes of one
-   sport in testing, 61 to 68% after seven sports.
+   counts (GCC's profile-guided optimization) to lay out hot code together (36 to 68% faster in ResortRecomp's
+   tests).
 
 The game's other files (models, textures, sound) stay in the extracted disc folder and are read as the game
 asks for them, as from the disc.
@@ -33,7 +33,8 @@ stands in for the hardware and the system software around it:
 - **Sound**: the game's AX library fills voice blocks for the DSP; the runtime mixes them as the DSP would, ADPCM
   and PCM, with the accelerator's looping rules.
 - **Disc and saves**: disc reads come from the extracted folder; the Wii's NAND file system is a folder on the PC.
-- **Controllers**: up to four real Wii Remotes over Bluetooth (pointing with MotionPlus, no sensor bar needed), gamepads through SDL3, and the keyboard and mouse.
+- **Controllers**: up to four real Wii Remotes over Bluetooth (pointing with MotionPlus, no sensor bar needed),
+  Joy-Cons, gamepads through SDL3, and the keyboard and mouse, whose swings are recorded motions (`gesture.c`).
 - **Online**: lockstep, like Dolphin's netplay: every PC runs the same game from the same save and only the
   players' input travels, directly or through the relay server, with a checksum every two seconds to catch any
   difference.

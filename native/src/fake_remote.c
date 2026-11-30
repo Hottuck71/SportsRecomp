@@ -3,27 +3,36 @@
    Protocol: wiibrew.org/wiki/Wiimote and wiibrew.org/wiki/Wiimote/Extension_Controllers.
 
    Input comes from a script: each line is "<field> <buttons> [ptr <x> <y>] [swing <n>] [nun <x> <y>]
-   [nswing <n>] [plug <0|1>]", which holds until the next line. Buttons are names joined by +, or - for none; C
-   and Z are the Nunchuk's. ptr x and y are -1 to 1 across the screen; nun is the Nunchuk's stick, -1 to 1, up
-   positive; plug puts the Nunchuk in or takes it out.
+   [nswing <n>] [plug <0|1>] [acc <x> <y> <z>] [nacc <x> <y> <z>]", which holds until the next line. Buttons are
+   names joined by +, or - for none; C and Z are the Nunchuk's, and SWING, ALT and PUNCHL the gesture keys
+   (gesture.c). ptr x and y are -1 to 1 across the screen (where the game's pointer lands); nun is the Nunchuk's
+   stick, -1 to 1, up positive; plug puts the Nunchuk in or takes it out; acc and nacc set the remote's and the
+   Nunchuk's accelerometer outright, in g, for testing motions.
 
-   The stand-in has a Nunchuk to plug into its MotionPlus, as three sports need (Archery, Cycling, Power
-   Cruising) and the game asks: N on the keyboard, plug in a script, and --nunchuk 1 starts with it in. The game
-   asks for it to be taken out at the start, as it does on a Wii. A real remote's own Nunchuk needs nothing
-   here: its reports pass through. */
+   The stand-in has a Nunchuk for Boxing: N on the keyboard, plug in a script, and --nunchuk 1 starts with it in.
+   A real remote's own Nunchuk needs nothing here: its reports pass through. */
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "fake_remote.h"
 #include "gamepad.h"
+#include "gesture.h"
 #include "motion_pointer.h"
 #include "real_remote.h"
 #include "remote_driver.h"
 
-#define WUD_STATE 0x802F9968u    /* byte: 2 ready for callbacks, 3 running */
-#define WUD_RECV_CB 0x802F994Cu
-#define WUD_CONN_CB 0x802F9950u
-#define WPAD_CHANNELS 0x802F5250u
+/* Wii Sports' WUD and WPAD (2006). The WUD block (0x80429220, set up by WUDInit) keeps the same fields as Resort's
+   at the same offsets; WPAD's channel blocks are laid out differently: see channel_block and encrypt. */
+#define WUD_STATE 0x80429928u    /* byte: 2 ready for callbacks, 3 running */
+#define WUD_RECV_CB 0x8042990Cu
+#define WUD_CONN_CB 0x80429910u
+#define WUD_DEV_ADDRS 0x80429F68u /* _WUDGetDevAddr's table: per handle, where that device's address is */
+#define WPAD_CHANNELS 0x8040F630u
+#define WPAD_HANDLE 0x8C3u        /* in a channel block: the handle of the remote in it */
+#define WPAD_KEY_ADD 0x924u       /* the Nunchuk's decoding tables: (byte ^ xor[a & 7]) + add[a & 7] */
+#define WPAD_KEY_XOR 0x92Cu
+#define WPAD_BLOCK_SIZE 0x940u
+#define WPAD_ACC_ZERO 0x874u      /* the accelerometer's zero for x, y, z (ten bits), then 1 g at 0x87A */
 #define WUD_READY 2u
 #define WUD_RUNNING 3u
 #define SCRATCH_SEND 0x80002000u /* free low memory: the send buffer, report, and device info */
@@ -52,12 +61,21 @@ static u32 REPORT_EVERY_TICKS = 5u; /* 200 a second: a press reaches the game so
 #define BTN_HOME 0x0080u
 #define BTN_C 0x100000u /* the Nunchuk's buttons: kept apart from the remote's 16 bits */
 #define BTN_Z 0x200000u
+/* A script's gesture keys (gesture.c): never sent to the game, they start the motions Space, V and F would. */
+#define KEY_SWING 0x01000000u
+#define KEY_ALT 0x02000000u
+#define KEY_LEFT 0x04000000u
+#define KEY_GUARD 0x08000000u
+#define KEY_GUARD_LOW 0x10000000u
 
 #define MP_ZERO 0x2000u /* a gyro at rest */
 #define MP_AUTH_STATE 0xF7u
-#define POINTER_X_SCALE 0.557f /* measured: where the game's cursor lands for a given dot position */
-#define POINTER_Y_SCALE 0.80f
-#define POINTER_Y_CENTER 0.30f  /* the sensor bar sits above the screen */
+/* Measured in Wii Sports' menus (a pointer swept across the Mii screen, input/probe-pointer.txt): with these the
+   game's hand lands under the mouse. Resort's were 0.557, 0.80 and 0.30: this older KPAD scales the dots differently (Wii Sports' hand moved 1.61 screen
+   halves per unit of dot position across and 1.13 up and down, 0.23 high). */
+#define POINTER_X_SCALE 0.622f
+#define POINTER_Y_SCALE 0.889f
+#define POINTER_Y_CENTER 0.202f /* the sensor bar sits above the screen */
 #define ACCEL_PER_G 26.0f
 #define GYRO_COUNTS_PER_DEGREE 20.0f
 #define TILT_EASE 0.12f
@@ -76,6 +94,10 @@ typedef struct {
     float swing;
     float nx, ny, nswing; /* the Nunchuk's stick and a pump of the Nunchuk */
     int plug;             /* 1 plug the Nunchuk in, 0 take it out, -1 leave it */
+    int has_acc;          /* "acc x y z": the remote's reading set outright, in g, for testing motions */
+    float acc[3];
+    int has_nacc;         /* "nacc x y z": the Nunchuk's, the same way */
+    float nacc[3];
 } Step;
 
 typedef struct {
@@ -93,6 +115,9 @@ typedef struct {
     u32 nbuttons;
     int accel_on;   /* a gamepad's accelerometer: accel replaces the tilt model */
     float accel[3]; /* in g, the remote's axes as put_accel builds them */
+    GestureKeys keys;             /* the keyboard's and mouse's gesture keys (this PC's player 1) */
+    float motion[3], nmotion[3];  /* a gesture's acceleration this field, remote and Nunchuk (gesture.c) */
+    u32 drop;                     /* buttons a gesture lets go of, even if held */
 } LiveInput;
 
 /* Switching MotionPlus on or off takes a moment on a real one, while its port reads as unplugged. */
@@ -110,6 +135,7 @@ typedef struct {
     u32 reports_sent;
     int connected, data_mode, continuous, mp_active, ir_on;
     int nunchuk; /* its Nunchuk is plugged in */
+    int ext_keyed; /* the game wrote a key to the extension (0xA40040): its data goes out encoded */
     u32 mp_mode, ext_turn, nunchuk_reports, mp_sample_tick, nunchuk_plugs;
     int mp_switching, mp_switch_on;
     u32 mp_switch_mode, mp_switch_at;
@@ -126,6 +152,12 @@ typedef struct {
     u16 last_gyro[3], last_naccel[3];
     u8 last_gyro_flags, last_stick[2], last_nunchuk_flags, rumble_out;
     u32 typed_buttons; /* the player's keyboard buttons, on top of the remote's */
+    Gesture gesture;   /* this player's swing in progress, without a real remote */
+    /* A gesture's motion comes once a field; the reports between carry it eased from the last field's value, so
+       consecutive samples change smoothly, as a real remote's do (the game's swing checks look at sample to sample
+       change). Indexed 0 the remote, 1 the Nunchuk. */
+    float motion_from[2][3], motion_to[2][3];
+    u32 motion_at[2];
     int reconnect;     /* what stands behind it changed: disconnect, set up again, connect */
 } Remote;
 
@@ -170,6 +202,7 @@ static u32 net_me;
 static Step local_step;
 static LiveInput local_live;
 static LiveInput kb_live; /* the keyboard and mouse, for player 1, taken in once a field (update_players) */
+static Gesture net_gesture; /* online: this PC's player's gesture, made here and sent as motion */
 static s32 pending_plug = -1;
 
 static u32 guest32(u32 addr) { return (u32)load_be(plain_memory(addr & 0x3FFFFFFFu, 4), 4); }
@@ -196,6 +229,7 @@ static u32 button_bits(const char* text) {
         {"A", BTN_A}, {"B", BTN_B}, {"1", BTN_ONE}, {"2", BTN_TWO}, {"PLUS", BTN_PLUS},
         {"MINUS", BTN_MINUS}, {"HOME", BTN_HOME}, {"UP", BTN_UP}, {"DOWN", BTN_DOWN},
         {"LEFT", BTN_LEFT}, {"RIGHT", BTN_RIGHT}, {"C", BTN_C}, {"Z", BTN_Z},
+        {"SWING", KEY_SWING}, {"ALT", KEY_ALT}, {"PUNCHL", KEY_LEFT}, {"GUARD", KEY_GUARD}, {"GUARDLOW", KEY_GUARD_LOW},
     };
     char copy[64];
     u32 bits = 0;
@@ -222,9 +256,9 @@ static void load_script(const char* path) {
         char* swing = strstr(line, "swing");
         if (swing) sscanf(swing, "swing %f", &s.swing);
         char* at = strstr(line, "ptr");
-        if (at && sscanf(at, "ptr %f %f", &x, &y) == 2) {
-            s.x = x;
-            s.y = y;
+        if (at && sscanf(at, "ptr %f %f", &x, &y) == 2) { /* where on the screen, as the mouse gives it */
+            s.x = x * POINTER_X_SCALE;
+            s.y = POINTER_Y_CENTER + y * POINTER_Y_SCALE;
             s.pointer = 1;
         }
         char* stick = strstr(line, "nun ");
@@ -233,6 +267,11 @@ static void load_script(const char* path) {
         if (pump) sscanf(pump, "nswing %f", &s.nswing);
         char* plug = strstr(line, "plug");
         if (plug) sscanf(plug, "plug %d", &s.plug);
+        char* nacc = strstr(line, "nacc ");
+        if (nacc && sscanf(nacc, "nacc %f %f %f", &s.nacc[0], &s.nacc[1], &s.nacc[2]) == 3) s.has_nacc = 1;
+        char* acc = strstr(line, "acc ");
+        while (acc && acc > line && acc[-1] == 'n') acc = strstr(acc + 1, "acc "); /* not the Nunchuk's */
+        if (acc && sscanf(acc, "acc %f %f %f", &s.acc[0], &s.acc[1], &s.acc[2]) == 3) s.has_acc = 1;
         R->script[R->script_count++] = s;
     }
     fclose(f);
@@ -268,6 +307,7 @@ static void nunchuk_calibration(u8* out) {
 static void plain_extension_registers(void) {
     static const u8 id[6] = {0x00, 0x00, 0xA4, 0x20, 0x00, 0x00};
     memset(R->ext_reg, 0xFF, sizeof R->ext_reg);
+    R->ext_keyed = 0; /* a Nunchuk just plugged in starts without a key */
     if (!R->nunchuk) return;
     nunchuk_calibration(R->ext_reg + 0x20);
     nunchuk_calibration(R->ext_reg + 0x30);
@@ -332,7 +372,7 @@ static Report* new_report(u32 id) {
     Report* r = &R->queue[R->queue_tail++ % QUEUE];
     memset(r->data, 0, REPORT_SIZE);
     r->data[0] = (u8)id;
-    u32 buttons = R->current.buttons | R->live.buttons;
+    u32 buttons = (R->current.buttons | R->live.buttons) & ~R->live.drop;
     /* A remote or Joy-Con replayed from samples: every report carries what it holds now, so a held button
        stays held through the status and acknowledgement reports between its samples (rumble sends many). */
     if (R->raw) buttons |= R->latest.buttons;
@@ -371,18 +411,22 @@ static u8* region(u32 address, u32* available) {
     return base + offset;
 }
 
-/* A Nunchuk set up with 0xAA at its 0xF0 and a key at 0x40 sends its registers and data encrypted, and the game
-   sets the Nunchuk up that way. WPAD works the key into two eight-byte tables, at 0xB14 and 0xB1C of its channel
-   block (0x8002C6D0), and decodes the byte at register address a as (byte ^ b1c[a & 7]) + b14[a & 7]
-   (0x8002D2E0). The stand-in encodes with those same tables, the reverse, which gives what a real Nunchuk given
-   that key sends. */
-static int nunchuk_encrypted(void) { return R->nunchuk && !R->mp_active && !R->mp_switching && R->ext_reg[0xF0] == 0xAA; }
+/* A Nunchuk given a key at its 0x40 sends its registers and data encoded, as every Nunchuk did when Wii Sports was
+   made: its WPAD writes the key and decodes everything it reads from the extension (WPADiDecode, 0x800D72B8).
+   Later games switch it off again with 0x55 at 0xF0 (Resort's WPAD sets it up with 0xAA there). WPAD works the
+   key into two eight-byte tables in its channel block and decodes the byte at register address a as
+   (byte ^ xor[a & 7]) + add[a & 7]. The stand-in encodes with those same tables, the reverse, which gives what a
+   real Nunchuk given that key sends. */
+static int nunchuk_encrypted(void) {
+    return R->nunchuk && !R->mp_active && !R->mp_switching && (R->ext_keyed || R->ext_reg[0xF0] == 0xAA);
+}
 
-/* WPAD's channel block for the current remote: the one holding its handle at 0x907. */
+/* WPAD's channel block for the current remote: the one holding its handle. */
 static u8* channel_block(void) {
     for (u32 channel = 0; channel < 4; channel++) {
-        u8* block = plain_memory(guest32(WPAD_CHANNELS + channel * 4u) & 0x3FFFFFFFu, 0xBA8);
-        if (block && block[0x907] == R->handle) return block;
+        u32 at = guest32(WPAD_CHANNELS + channel * 4u);
+        u8* block = at ? plain_memory(at & 0x3FFFFFFFu, WPAD_BLOCK_SIZE) : NULL;
+        if (block && block[WPAD_HANDLE] == R->handle) return block;
     }
     return NULL;
 }
@@ -392,7 +436,7 @@ static void encrypt(u8* data, u32 size, u32 address) {
     if (!block) return;
     for (u32 i = 0; i < size; i++) {
         u32 k = (address + i) & 7u;
-        data[i] = (u8)((u8)(data[i] - block[0xB14 + k]) ^ block[0xB1C + k]);
+        data[i] = (u8)((u8)(data[i] - block[WPAD_KEY_ADD + k]) ^ block[WPAD_KEY_XOR + k]);
     }
 }
 
@@ -493,6 +537,9 @@ static void write_memory(const u8* p) {
     if (size > available) size = available;
     memcpy(target, p + 5, size);
     send_ack(0x16, 0);
+    if ((address & 0xFFFF00u) == 0xA40000u && (address & 0xFFu) < 0x50u && (address & 0xFFu) + size > 0x40u)
+        R->ext_keyed = 1; /* a key: from now on the extension's data is encoded */
+    if ((address & 0xFFFFFFu) == 0xA400F0u && p[5] == 0x55) R->ext_keyed = 0;
     if ((address & 0xFFFFFFu) == 0xA600FEu && p[5] != 0) motion_plus_switch(1, p[5]);
     if ((address & 0xFFFFFFu) == 0xA400F0u && p[5] == 0x55 && R->mp_active) motion_plus_switch(0, 0);
 }
@@ -578,7 +625,18 @@ void fake_remote_live(u32 buttons, float x, float y, int pointer, float pitch, f
     live->y = POINTER_Y_CENTER + y * POINTER_Y_SCALE;
     live->pitch = pitch;
     live->roll = roll;
-    live->swing = swing;
+    live->swing = 0;
+    live->keys.swing = swing > 0; /* Space: the sport's swing (gesture.c) */
+}
+
+void fake_remote_live_gestures(int alt, int drag, float mx, float my, int guard, int guard_low) {
+    LiveInput* live = net_mode ? &local_live : &kb_live;
+    live->keys.guard = guard;
+    live->keys.guard_low = guard_low;
+    live->keys.alt = alt;
+    live->keys.drag = drag;
+    live->keys.mx = mx;
+    live->keys.my = my;
 }
 
 void fake_remote_live_nunchuk(float x, float y, int c, int z, float swing, int plug_key) {
@@ -589,13 +647,55 @@ void fake_remote_live_nunchuk(float x, float y, int c, int z, float swing, int p
     live->nx = x;
     live->ny = y;
     live->nbuttons = (c ? BTN_C : 0u) | (z ? BTN_Z : 0u);
-    live->nswing = swing;
+    live->nswing = 0;
+    live->keys.left = swing > 0; /* F: the Nunchuk's punch (gesture.c) */
 }
 
-/* Gravity in the remote's frame, with a burst added during a swing. */
+static u8* channel_block(void);
+
+/* The accelerometer calibration the game reads this remote's values with: zero and 1 g for each axis, in ten bits.
+   Wii Sports' WPAD never reads a remote's own calibration (EEPROM 0x16); it keeps defaults in the channel block
+   (zero 0x212, 1 g 0x27C), so the stand-in builds its values for those, and a real remote's are rescaled to them. */
+static void game_accel_calibration(u32 zero[3], u32 one[3]) {
+    const u8* block = channel_block();
+    for (int i = 0; i < 3; i++) {
+        zero[i] = block ? (u32)load_be(block + WPAD_ACC_ZERO + i * 2, 2) : 0x212u;
+        one[i] = block ? (u32)load_be(block + WPAD_ACC_ZERO + 6 + i * 2, 2) : 0x27Cu;
+        if (one[i] <= zero[i] || one[i] > 1023u) { /* not set up yet */
+            zero[i] = 0x212u;
+            one[i] = 0x27Cu;
+        }
+    }
+}
+
+/* Ten-bit accelerometer values into a report: the top eight bits in the accelerometer bytes, x's low two bits and
+   y's and z's second bit in the button bytes, as a remote sends them. */
+static void put_accel10(u8* r, u8* out, const u32 v[3]) {
+    for (int i = 0; i < 3; i++) out[i] = (u8)(v[i] >> 2);
+    r[1] |= (u8)((v[0] & 3u) << 5);
+    r[2] |= (u8)(((v[1] >> 1) & 1u) << 5 | ((v[2] >> 1) & 1u) << 6);
+}
+
+/* Gravity in the remote's frame, with a swing's acceleration added (gesture.c, or a script's shake). */
+/* The gesture's motion for this report, eased over a field (about 17 ticks) from the value before. */
+#define MOTION_EASE_TICKS 17.0f
+static void smooth_motion(int which, const float target[3], float out[3]) {
+    float* to = R->motion_to[which];
+    if (to[0] != target[0] || to[1] != target[1] || to[2] != target[2]) {
+        float now[3];
+        smooth_motion(which, to, now); /* where it is now, with the old target */
+        memcpy(R->motion_from[which], now, sizeof now);
+        memcpy(to, target, 3 * sizeof(float));
+        R->motion_at[which] = ticks;
+    }
+    float k = (float)(ticks - R->motion_at[which]) / MOTION_EASE_TICKS;
+    if (k > 1.0f) k = 1.0f;
+    for (int i = 0; i < 3; i++) out[i] = R->motion_from[which][i] + (to[i] - R->motion_from[which][i]) * k;
+}
+
 static void put_accel(u8* r, u8* out) {
-    (void)r;
-    float gx = sinf(R->live.shown_roll), gy = sinf(R->live.shown_pitch);
+    /* The accelerometer's y runs from the tip to the base, so tipping the tip up (W) reads negative. */
+    float gx = sinf(R->live.shown_roll), gy = -sinf(R->live.shown_pitch);
     float gz = cosf(R->live.shown_roll) * cosf(R->live.shown_pitch);
     float burst = R->live.swing * 3.0f * sinf((float)ticks * 0.05f);
     if (R->live.accel_on) { /* a gamepad's own accelerometer */
@@ -603,11 +703,16 @@ static void put_accel(u8* r, u8* out) {
         gy = R->live.accel[1];
         gz = R->live.accel[2];
     }
-    float axis[3] = {gx, gy + burst, gz};
+    float m[3];
+    smooth_motion(0, R->live.motion, m);
+    float axis[3] = {gx + m[0], gy + burst + m[1], gz + m[2]};
+    u32 zero[3], one[3], v[3];
+    game_accel_calibration(zero, one);
     for (int i = 0; i < 3; i++) {
-        float v = 128.0f + axis[i] * ACCEL_PER_G;
-        out[i] = (u8)(v < 0 ? 0 : v > 255 ? 255 : v);
+        float f = (float)zero[i] + axis[i] * (float)(one[i] - zero[i]);
+        v[i] = f < 0 ? 0u : f > 1023 ? 1023u : (u32)(f + 0.5f);
     }
+    put_accel10(r, out, v);
 }
 
 /* Two dots of a sensor bar, as a remote aimed at (x, y) would see them. */
@@ -708,7 +813,10 @@ static void put_nunchuk(u8* out, int passthrough) {
     u32 buttons = R->current.buttons | R->live.nbuttons;
     float sx = clamp1(R->current.nx + R->live.nx), sy = clamp1(R->current.ny + R->live.ny);
     float pump = (R->current.nswing > R->live.nswing ? R->current.nswing : R->live.nswing) * 3.0f * -sinf((float)ticks * 0.05f);
-    float axis[3] = {sinf(R->live.shown_roll), sinf(R->live.shown_pitch) + pump, cosf(R->live.shown_roll) * cosf(R->live.shown_pitch)};
+    float m[3];
+    smooth_motion(1, R->live.nmotion, m);
+    float axis[3] = {sinf(R->live.shown_roll) + m[0], -sinf(R->live.shown_pitch) + pump + m[1],
+                     cosf(R->live.shown_roll) * cosf(R->live.shown_pitch) + m[2]};
     u32 a[3];
     for (int i = 0; i < 3; i++) {
         float v = NUNCHUK_ACCEL_ZERO + axis[i] * NUNCHUK_ACCEL_PER_G;
@@ -745,10 +853,24 @@ static void put_extension(u8* out) {
 
 /* ---- A stand-in replaying a real remote's samples (online) ---- */
 
+/* A real remote's values, from its own calibration (EEPROM 0x16: zero's and 1 g's top eight bits per axis, each
+   followed by a byte of low bits) to the one the game reads them with. */
 static void put_accel_raw(u8* r, u8* out, const RemoteSample* s) {
-    for (int i = 0; i < 3; i++) out[i] = (u8)(s->accel[i] >> 2);
-    r[1] |= (u8)((s->accel[0] & 3u) << 5);
-    r[2] |= (u8)(((s->accel[1] >> 1) & 1u) << 5 | ((s->accel[2] >> 1) & 1u) << 6);
+    u32 zero[3], one[3], v[3];
+    game_accel_calibration(zero, one);
+    const u8* c = R->cal.accel;
+    for (int i = 0; i < 3; i++) {
+        u32 own_zero = ((u32)c[i] << 2) | ((c[3] >> (4 - 2 * i)) & 3u);
+        u32 own_one = ((u32)c[4 + i] << 2) | ((c[7] >> (4 - 2 * i)) & 3u);
+        if (!R->cal.present || own_one <= own_zero) { /* no calibration known: its values as they are */
+            v[i] = s->accel[i];
+            continue;
+        }
+        float g = ((float)s->accel[i] - (float)own_zero) / (float)(own_one - own_zero);
+        float f = (float)zero[i] + g * (float)(one[i] - zero[i]);
+        v[i] = f < 0 ? 0u : f > 1023 ? 1023u : (u32)(f + 0.5f);
+    }
+    put_accel10(r, out, v);
 }
 
 static void put_dots10(u8* out, u16 dots[2][2]) {
@@ -952,6 +1074,25 @@ static void dress_seat(u32 player) {
 
 /* The keyboard and mouse, and a gamepad if there is one, as one player's live input. The mouse aims from when it
    moves until the gamepad's pointer moves (fake_remote_mouse_aims). */
+/* One player's gesture keys this field: the keyboard and mouse, a gamepad's bumpers, and a script's. */
+static GestureKeys gesture_keys(const LiveInput* kb, const PadInput* pad, u32 script_buttons) {
+    GestureKeys k;
+    memset(&k, 0, sizeof k);
+    if (kb) k = kb->keys;
+    if (pad) {
+        k.swing |= pad->swing > 0;
+        k.alt |= pad->alt;
+        k.guard |= (pad->buttons & 0x0800u) != 0;     /* d-pad up: only Boxing guards with it (gesture.c) */
+        k.guard_low |= (pad->buttons & 0x0400u) != 0; /* d-pad down */
+    }
+    k.swing |= (script_buttons & KEY_SWING) != 0;
+    k.alt |= (script_buttons & KEY_ALT) != 0;
+    k.left |= (script_buttons & KEY_LEFT) != 0;
+    k.guard |= (script_buttons & KEY_GUARD) != 0;
+    k.guard_low |= (script_buttons & KEY_GUARD_LOW) != 0;
+    return k;
+}
+
 static void take_live(Remote* remote, const LiveInput* kb, const PadInput* pad) {
     LiveInput* live = &remote->live;
     float swing = remote->current.swing;
@@ -959,9 +1100,24 @@ static void take_live(Remote* remote, const LiveInput* kb, const PadInput* pad) 
     live->nbuttons = kb ? kb->nbuttons : 0;
     live->pitch = kb && (kb->pitch || kb->roll) ? kb->pitch : pad ? pad->pitch : 0;
     live->roll = kb && (kb->pitch || kb->roll) ? kb->roll : pad ? pad->roll : 0;
-    if (kb && kb->swing > swing) swing = kb->swing;
-    if (pad && pad->swing > swing) swing = pad->swing;
-    live->swing = swing;
+    live->swing = swing; /* a script's shake; keys and bumpers make gestures */
+    GestureKeys keys = gesture_keys(kb, pad, remote->current.buttons);
+    GestureOut g;
+    gesture_step(&remote->gesture, &keys, disc_sport(), &g);
+    memcpy(live->motion, g.remote, sizeof live->motion);
+    memcpy(live->nmotion, g.nunchuk, sizeof live->nmotion);
+    live->buttons |= g.hold;
+    live->drop = g.drop;
+    if (remote->current.has_nacc) { /* the Nunchuk's, the same way */
+        live->nmotion[0] = remote->current.nacc[0];
+        live->nmotion[1] = remote->current.nacc[1];
+        live->nmotion[2] = remote->current.nacc[2] - 1.0f;
+    }
+    if (remote->current.has_acc) { /* a script's reading, as is: the difference from lying flat */
+        live->motion[0] = remote->current.acc[0];
+        live->motion[1] = remote->current.acc[1];
+        live->motion[2] = remote->current.acc[2] - 1.0f;
+    }
     live->nx = kb && (kb->nx || kb->ny) ? kb->nx : pad ? pad->nx : 0;
     live->ny = kb && (kb->nx || kb->ny) ? kb->ny : pad ? pad->ny : 0;
     live->nswing = kb ? kb->nswing : 0;
@@ -1129,7 +1285,7 @@ void fake_remote_local_input(RemoteInput* out) {
             out->x = pad.x * POINTER_X_SCALE;
             out->y = POINTER_Y_CENTER + pad.y * POINTER_Y_SCALE;
         }
-        float pitch = pad.pitch, roll = pad.roll, swing = pad.swing;
+        float pitch = pad.pitch, roll = pad.roll, swing = 0; /* the bumper is a gesture key (below) */
         if (pad.motion) { /* its accelerometer as tilt and shake: online input carries no raw motion */
             float a0 = clamp1(pad.accel[0]), a1 = clamp1(pad.accel[1]);
             float size = sqrtf(pad.accel[0] * pad.accel[0] + pad.accel[1] * pad.accel[1] + pad.accel[2] * pad.accel[2]);
@@ -1142,6 +1298,16 @@ void fake_remote_local_input(RemoteInput* out) {
             out->roll = roll;
         }
         if (swing > out->swing) out->swing = swing;
+    }
+    { /* the gesture, made here from this PC's keys, pad and script, travels as motion and buttons */
+        PadInput first;
+        int has_pad = gamepad_get(0, &first);
+        GestureKeys keys = gesture_keys(&local_live, has_pad ? &first : NULL, local_step.buttons);
+        GestureOut g;
+        gesture_step(&net_gesture, &keys, disc_sport(), &g);
+        memcpy(out->motion, g.remote, sizeof out->motion);
+        memcpy(out->nmotion, g.nunchuk, sizeof out->nmotion);
+        out->buttons = (out->buttons | g.hold) & ~g.drop;
     }
     out->nx = clamp1(local_step.nx + local_live.nx);
     out->ny = clamp1(local_step.ny + local_live.ny);
@@ -1178,6 +1344,9 @@ void fake_remote_apply_input(u32 player, const RemoteInput* in) {
     R->live.nx = in->nx;
     R->live.ny = in->ny;
     R->live.nswing = in->nswing;
+    memcpy(R->live.motion, in->motion, sizeof R->live.motion);
+    memcpy(R->live.nmotion, in->nmotion, sizeof R->live.nmotion);
+    R->live.drop = 0; /* the sender let go of it already */
     R->typed_buttons = in->buttons;
     if (in->plug >= 0) plug_nunchuk(in->plug);
     for (u32 i = 0; i < in->sample_count && i < MAX_SAMPLES; i++) {
@@ -1277,8 +1446,12 @@ static void add_mouse_pointer_real(u8* r, double when) {
 
 /* Runs at the end of WPAD's 1 ms manager, in its alarm context. A pending event is delivered by
    entering the guest callback directly: it then returns to the manager as the original would. */
+/* Wii Sports' WUD calls WPAD's connection callback with the device's handle (Resort's with a device record), and
+   WPAD then looks up the device's address with _WUDGetDevAddr (0x80102EB8) to give it a channel, the same one
+   again when it comes back. The address sits at the start of the stand-in's record, and the table points there. */
 static int enter_connect(CPUState* ctx, int connected) {
-    ctx->gpr[3] = SCRATCH_DEVICE + R->handle * DEVICE_SIZE;
+    store_be(plain_memory((WUD_DEV_ADDRS + R->handle * 4u) & 0x3FFFFFFFu, 4), SCRATCH_DEVICE + R->handle * DEVICE_SIZE, 4);
+    ctx->gpr[3] = R->handle;
     ctx->gpr[4] = (u32)connected;
     ctx->pc = guest32(WUD_CONN_CB);
     return 1;
@@ -1328,9 +1501,11 @@ int fake_remote_tick(CPUState* ctx) {
         if (R->connected || ticks < R->connect_at || !seat_wanted(i)) continue;
         if (i == 0) using_real = wanted;
         u8* device = plain_memory((SCRATCH_DEVICE + i * DEVICE_SIZE) & 0x3FFFFFFFu, DEVICE_SIZE);
+        static const u8 address[6] = {0x00, 0x19, 0x1D, 0x52, 0x53, 0x00}; /* a remote's maker prefix, then RS and the player */
         memset(device, 0, DEVICE_SIZE);
-        memcpy(device, "Nintendo RVL-CNT-01", 19);
-        device[0x56] = (u8)i;
+        memcpy(device, address, 6);
+        device[5] = (u8)i;
+        memcpy(device + 0x10, "Nintendo RVL-CNT-01", 19);
         R->connected = 1;
         fprintf(report, "Remote %u: connecting at field %u\n", i + 1, host_field());
         return enter_connect(ctx, 1);
@@ -1377,21 +1552,6 @@ int fake_remote_tick(CPUState* ctx) {
     return 0;
 }
 
-/* The game checks that a MotionPlus is genuine with a big-number exchange. A stand-in has no way
-   to answer that and shouldn't try, so this takes the place of the whole check and records the
-   result the check leaves on success. It keeps the check's own conditions for running. */
-void fake_remote_verify_motion_plus(u32 channel) {
-    u8* block = plain_memory(guest32(WPAD_CHANNELS + channel * 4u) & 0x3FFFFFFFu, 0xBA8);
-    if (!enabled || !block) return;
-    if (block[0x942] || (s8)block[0x943] < 0 || !load_be(block + 0x840, 4)) return;
-    block[0x941] = 0;
-    store_be(block + 0x93E, 0, 2);
-    block[0x943] = 0xC;
-    block[0x942] = 1;
-    block[0xBA4] = 1;
-    fprintf(report, "Remote: MotionPlus marked verified at field %u\n", host_field());
-}
-
 void fake_remote_report_every(u32 ticks) {
     if (ticks) REPORT_EVERY_TICKS = ticks;
 }
@@ -1415,21 +1575,9 @@ void fake_remote_write_report(void) {
         motion_pointer_write_report(report);
     }
     if (real_available) real_remote_write_report();
-    const u8* block = plain_memory(guest32(WPAD_CHANNELS) & 0x3FFFFFFFu, 0xBA8);
-    if (block)
-        fprintf(report,
-                "wpad device %02X format %02X 906 %02X 920 %u 930 %02X 932 %02X 933 %02X 934 %02X "
-                "942 %02X 943 %02X b9e %02X b9f %02X ba4 %02X\n",
-                block[0x905], (u32)load_be(block + 0x8FC, 4), block[0x906],
-                (u32)load_be(block + 0x920, 4), block[0x930], block[0x932], block[0x933], block[0x934],
-                block[0x942], block[0x943], block[0xB9E], block[0xB9F], block[0xBA4]);
-    if (block && (R->nunchuk_plugs || R->nunchuk_reports)) { /* the Nunchuk calibration as the game took it (0x80028DD0) */
-        static const u32 at[12] = {0x890, 0x892, 0x894, 0x896, 0x898, 0x89A, 0x888, 0x886, 0x884, 0x88E, 0x88C, 0x88A};
-        s32 v[12];
-        for (int i = 0; i < 12; i++) v[i] = (s16)load_be(block + at[i], 2);
-        fprintf(report,
-                "wpad Nunchuk calibration: accelerometer zero %d %d %d, 1 g %d %d %d; stick x max %d min %d centre %d, "
-                "y max %d min %d centre %d\n",
-                v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]);
+    for (u32 channel = 0; channel < 4; channel++) {
+        u32 at = guest32(WPAD_CHANNELS + channel * 4u);
+        const u8* block = at ? plain_memory(at & 0x3FFFFFFFu, WPAD_BLOCK_SIZE) : NULL;
+        if (block) fprintf(report, "wpad channel %u: handle %02X, state %02X\n", channel, block[WPAD_HANDLE], block[0x8C1]);
     }
 }

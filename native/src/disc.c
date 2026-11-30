@@ -4,9 +4,10 @@
    fst.bin say. Offsets here are relative to the game partition's data. */
 #include <stdlib.h>
 #include <string.h>
+#include "gesture.h"
 #include "host.h"
 
-#define MAX_PIECES 16384 /* Wii Party has about 6,100 files, Mario Party 9 a similar count; Resort had 444 */
+#define MAX_PIECES 2048 /* Wii Sports has 115 files; Resort had 444 */
 #define MAX_READ_LOG 400
 
 typedef struct {
@@ -136,6 +137,29 @@ static int find_piece(u64 offset) {
     return found;
 }
 
+/* The sport being played: each one's sound archive loads as it starts (Sound/RP<sport>Scene), and the menus' messages
+   as they come back. The title loads several sports' shared files early, and the main menu each sport's messages
+   for its previews, so only these say which one is played. For the gestures (gesture.c). */
+static int sport = SPORT_MENU;
+
+static void note_sport(const char* path) {
+    static const struct { const char* scene; int sport; } scenes[] = {
+        {"RPTnsScene/", SPORT_TENNIS}, {"RPBsbScene/", SPORT_BASEBALL}, {"RPBowScene/", SPORT_BOWLING},
+        {"RPGolScene/", SPORT_GOLF},   {"RPBoxScene/", SPORT_BOXING},   {"RPSportsTitle/", SPORT_MENU},
+        {"RPSportsTrainingMenu/", SPORT_MENU},
+    };
+    /* A sport's sounds load only when it starts; the main menu loads each sport's messages for its previews. */
+    if (strncmp(path, "files/Sound/", 12) && !strstr(path, "US/RPSportsTitle/") && !strstr(path, "US/RPSportsTrainingMenu/"))
+        return;
+    for (size_t i = 0; i < sizeof scenes / sizeof *scenes; i++)
+        if (strstr(path, scenes[i].scene) && sport != scenes[i].sport) {
+            sport = scenes[i].sport;
+            fprintf(report, "Sport: %s (%s)\n", sport_name(sport), path);
+        }
+}
+
+int disc_sport(void) { return sport; }
+
 /* Gaps between files read as zero, which is what padding on a disc holds. */
 int disc_read(u64 offset, u8* out, u32 size) {
     int ok = 1;
@@ -154,6 +178,7 @@ int disc_read(u64 offset, u8* out, u32 size) {
                 snprintf(path, sizeof path, "%s/%s", root, p->path);
                 open_file = fopen(path, "rb");
                 open_piece = open_file ? i : -1;
+                note_sport(p->path);
             }
             if (!open_file || _fseeki64(open_file, (long long)inside, SEEK_SET) ||
                 fread(out, 1, step, open_file) != step) {

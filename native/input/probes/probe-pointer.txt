@@ -1,0 +1,18 @@
+# pointer calibration: hold each point 300 fields, captured at the end
+1500 A
+1508 -
+2500 A+B
+2515 -
+2900 - ptr -0.53 0.01
+3000 A ptr -0.53 0.01
+3010 - ptr -0.53 0.01
+3500 - ptr -0.56 -0.13
+3600 A ptr -0.56 -0.13
+3610 - ptr -0.56 -0.13
+4210 - ptr 0 0
+4510 - ptr 0.3 0
+4810 - ptr -0.3 0
+5110 - ptr 0 0.3
+5410 - ptr 0 -0.3
+5710 - ptr 0.3 0.3
+6010 - ptr -0.3 -0.3

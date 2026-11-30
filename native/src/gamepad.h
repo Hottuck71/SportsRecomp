@@ -16,13 +16,14 @@ typedef struct {
     int motion;             /* the pad has an accelerometer: accel is what it measures */
     float accel[3];         /* in g, in the stand-in remote's axes */
     float nx, ny;           /* the left stick, -1 to 1, up positive */
+    int alt;                /* the right bumper: the second gesture key (gesture.c) */
 } PadInput;
 
 void gamepad_poll(void);                  /* the window's thread, once a frame */
 int gamepad_get(int slot, PadInput* out); /* any thread; 1 if a pad is in that slot */
 void gamepad_output(int slot, int player, int rumble); /* the player it plays as (its lights), and its rumble */
 void gamepad_write_report(FILE* out);
-/* Sideways controls (Mario Party 9's usual hold): gamepads and the keyboard press the buttons a sideways Wii Remote
+/* Sideways controls (off for Wii Sports, which is played upright): gamepads and the keyboard press the buttons a sideways Wii Remote
    would for the same thing on screen. On by default; F8 or a pad's left stick press switches it. */
 void gamepad_set_sideways(int on);
 int gamepad_sideways(void);
