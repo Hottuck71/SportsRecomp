@@ -47,6 +47,19 @@ runtime.
 
 Aurora reads IA8 textures as Dolphin does (alpha in the first byte), so they're sent as they are.
 
+## Miis' faces (copy stamps)
+
+Aurora keeps an EFB copy on the GPU, keyed by its address, and the runtime leaves a stamp (8 bytes) at that address
+so it notices when the game reuses the memory for something else. Wii Sports makes about 18 copies a frame, most to
+the same addresses every frame (Mii faces, shadows). The graphics thread runs up to a field behind the game, and it
+used to write the stamp itself: it could land on data the game had already written there after the copy (then the
+old copy stayed in use, a face from before), and it landed at a different moment on each PC, so online games'
+memory checks disagreed for a while ("DESYNC") without the games really differing. Now `GXCopyTex` (0x800DF750) is
+watched (`native/replacements.txt`): the stamp goes into memory on the CPU thread when the game asks for the copy, in
+order with its own writes, and the graphics thread takes each copy's stamp from a queue (`gx_adapter_copy_called`).
+A newer copy to the same address that the graphics thread hasn't reached yet doesn't count as the memory being
+reused.
+
 ## Swings without a Wii Remote
 
 Every Wii Sports move is read from the accelerometer, so the keyboard, mouse and gamepads play prerecorded motions

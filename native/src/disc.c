@@ -6,6 +6,7 @@
 #include <string.h>
 #include "gesture.h"
 #include "host.h"
+#include "mods.h"
 
 #define MAX_PIECES 2048 /* Wii Sports has 115 files; Resort had 444 */
 #define MAX_READ_LOG 400
@@ -13,8 +14,10 @@
 typedef struct {
     u64 offset;
     u32 size;
-    char path[200]; /* relative to the game folder */
+    char path[600]; /* relative to the game folder, or a mod's file in full (absolute) */
     u64 bytes_read;
+    int fst_entry; /* its FST entry, for a file on the disc; 0 for the system files */
+    int absolute;
 } Piece;
 
 static Piece pieces[MAX_PIECES];
@@ -52,8 +55,38 @@ static int add_piece(u64 offset, u32 size, const char* path) {
     p->offset = offset;
     p->size = size;
     p->bytes_read = 0;
+    p->fst_entry = 0;
+    p->absolute = 0;
     snprintf(p->path, sizeof p->path, "%s", path);
     return 1;
+}
+
+static void piece_path(const Piece* p, char* out, size_t cap) {
+    if (p->absolute) snprintf(out, cap, "%s", p->path);
+    else snprintf(out, cap, "%s/%s", root, p->path);
+}
+
+/* Mods' disc files (mods.c): each one moves past the end of the disc, where it has room for its own size, and its
+   FST entry says so. The game finds files through the FST, so it reads the mod's file instead. */
+static void apply_mods(void) {
+    u64 end = 0;
+    for (int i = 0; i < piece_count; i++)
+        if (pieces[i].offset + pieces[i].size > end) end = pieces[i].offset + pieces[i].size;
+    end = (end + 0xFFFFu) & ~(u64)0xFFFFu;
+    for (int i = 0; i < piece_count; i++) {
+        Piece* p = &pieces[i];
+        u32 size;
+        const char* full = p->fst_entry ? mods_disc_file(p->path, &size) : NULL;
+        if (!full) continue;
+        snprintf(p->path, sizeof p->path, "%s", full);
+        p->absolute = 1;
+        p->offset = end;
+        p->size = size;
+        u8* e = fst + p->fst_entry * 12u;
+        store_be(e + 4, (u32)(end >> 2), 4);
+        store_be(e + 8, size, 4);
+        end = (end + size + 0x7FFFu) & ~(u64)0x7FFFu;
+    }
 }
 
 static int by_offset(const void* a, const void* b) {
@@ -65,7 +98,7 @@ static int by_offset(const void* a, const void* b) {
 static int walk_fst(void) {
     u32 count = (u32)load_be(fst + 8, 4);
     const char* names = (const char*)fst + count * 12u;
-    char prefix[16][200];
+    char prefix[16][600];
     u32 ends[16];
     int depth = 0;
     strcpy(prefix[0], "files");
@@ -75,7 +108,7 @@ static int walk_fst(void) {
         const u8* e = fst + i * 12u;
         const char* name = names + (load_be(e, 4) & 0xFFFFFFu);
         u32 value = (u32)load_be(e + 4, 4), size = (u32)load_be(e + 8, 4);
-        char path[200];
+        char path[600];
         snprintf(path, sizeof path, "%s/%s", prefix[depth], name);
         if (e[0]) { /* a directory: size is the index just past its last entry */
             if (depth + 1 == 16) return 0;
@@ -84,6 +117,8 @@ static int walk_fst(void) {
             ends[depth] = size;
         } else if (!add_piece((u64)value << 2, size, path)) {
             return 0;
+        } else {
+            pieces[piece_count - 1].fst_entry = (int)i;
         }
     }
     return 1;
@@ -109,12 +144,13 @@ int disc_open(const char* game) {
     add_piece((u64)load_be(boot + 0x420, 4) << 2, (u32)dol_size, "sys/main.dol");
     add_piece((u64)load_be(boot + 0x424, 4) << 2, (u32)fst_size, "sys/fst.bin");
     if (!walk_fst()) return 0;
+    apply_mods();
     qsort(pieces, (size_t)piece_count, sizeof *pieces, by_offset);
 
     int missing = 0;
     for (int i = 0; i < piece_count; i++) {
-        char path[768];
-        snprintf(path, sizeof path, "%s/%s", root, pieces[i].path);
+        char path[1200];
+        piece_path(&pieces[i], path, sizeof path);
         FILE* f = fopen(path, "rb");
         if (f) fclose(f);
         else missing++;
@@ -173,9 +209,9 @@ int disc_read(u64 offset, u8* out, u32 size) {
             step = p->size - (u32)inside;
             if (step > size) step = size;
             if (open_piece != i) {
-                char path[768];
+                char path[1200];
                 if (open_file) fclose(open_file);
-                snprintf(path, sizeof path, "%s/%s", root, p->path);
+                piece_path(p, path, sizeof path);
                 open_file = fopen(path, "rb");
                 open_piece = open_file ? i : -1;
                 note_sport(p->path);

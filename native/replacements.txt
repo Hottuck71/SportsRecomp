@@ -27,3 +27,4 @@
 80004104 memset
 800A6444 ControllerUpdateWatch
 8019C4D4 ExStatusCalcWatch
+800DF750 GXCopyTexWatch
