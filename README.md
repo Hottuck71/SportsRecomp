@@ -13,7 +13,7 @@ the same launcher and runtime made for Wii Sports Resort, Wii Party and Mario Pa
 > builds that copy into a PC program **on their own PC**. Wii Sports is © Nintendo. SportsRecomp is not made,
 > sponsored, or endorsed by Nintendo.
 
-**Status: early version (0.2.0).** The game builds, boots and plays: the title, menus, Mii select, Bowling, Golf,
+**Status: early version (0.2.1).** The game builds, boots and plays: the title, menus, Mii select, Bowling, Golf,
 Baseball batting and pitching, Tennis serves and rallies, and Boxing with its guards, with sound, saving, and online
 play (0 desyncs in testing). See [docs/WII-SPORTS.md](docs/WII-SPORTS.md) for what has been tested and what hasn't;
 please report anything that goes wrong.
